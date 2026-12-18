@@ -1,0 +1,11 @@
+python-docx>=1.1.0
+google-genai>=1.0.0
+pydantic>=2.0.0
+python-dotenv
+Pillow
+lxml
+pandas
+pymupdf
+streamlit>=1.40.0
+docx2pdf
+pywin32; sys_platform == "win32"

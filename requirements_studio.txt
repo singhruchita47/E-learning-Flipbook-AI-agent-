@@ -1,0 +1,10 @@
+# Add these to your existing requirements.txt (keep what you already have)
+streamlit>=1.40
+pandas
+pymupdf          # PDF page -> chapter mapping for Copilot ("Page 4")
+python-docx
+pillow
+pydantic>=2
+python-dotenv
+google-genai
+pywin32; sys_platform == "win32"   # optional: legacy .doc -> .docx via MS Word (else LibreOffice is used)

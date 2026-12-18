@@ -1,0 +1,27 @@
+# Environment secrets (NEVER commit real keys)
+.env
+.env.*
+!.env.example
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# IDE & OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.tmp
+~$*.doc*
+
+# Generated runtime artifacts & large caches in output/
+output/*
+!output/.gitkeep
