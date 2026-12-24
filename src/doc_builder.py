@@ -655,29 +655,55 @@ def _generate_chapter_cover_png(
         except Exception:
             pass
 
-    # Upper-left bold stylized Chapter Numeral ("01", "02", ...) in Brand Blue
+    # Upper-left bold stylized Chapter Numeral ("1", "2", "3", ...) in Brand Blue, cross-platform safe
     num_str = f"{chapter_number}"
+    font_size = 440 if len(num_str) == 1 else (340 if len(num_str) == 2 else 260)
     font_loaded = None
     for fpath in (
+        # Windows
         r"C:\Windows\Fonts\timesbd.ttf",
         r"C:\Windows\Fonts\ariblk.ttf",
         r"C:\Windows\Fonts\arialbd.ttf",
+        r"C:\Windows\Fonts\segoeuib.ttf",
+        # Linux / Streamlit Cloud / Docker
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSerifBold.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        # macOS
+        "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        # Bundled / fontconfig bare names
+        "DejaVuSerif-Bold.ttf",
+        "DejaVuSans-Bold.ttf",
     ):
-        if Path(fpath).exists():
-            try:
-                font_loaded = ImageFont.truetype(fpath, 460)
-                break
-            except Exception:
-                pass
+        try:
+            font_loaded = ImageFont.truetype(fpath, font_size)
+            break
+        except Exception:
+            continue
     if font_loaded is None:
-        font_loaded = ImageFont.load_default()
+        try:
+            font_loaded = ImageFont.load_default(size=font_size)
+        except TypeError:
+            font_loaded = ImageFont.load_default()
+
+    # Accent vertical bar on the left of the white upper section (y = 380..760)
+    bar_x0, bar_y0, bar_x1, bar_y1 = 140, 380, 162, 760
+    draw.rounded_rectangle([bar_x0, bar_y0, bar_x1, bar_y1], radius=9, fill=orange)
+
+    # Vertically center the Chapter Numeral right beside the orange bar with clear clearance from logo & right emblem
+    bbox = draw.textbbox((0, 0), num_str, font=font_loaded)
+    glyph_h = bbox[3] - bbox[1]
+    bar_cy = (bar_y0 + bar_y1) // 2
+    num_x = bar_x1 + 36 - bbox[0]
+    num_y = bar_cy - (glyph_h // 2) - bbox[1]
 
     # Subtle shadow + crisp Brand Blue numeral
-    draw.text((196, 336), num_str, font=font_loaded, fill=_ACTIVE_THEME.tint("secondary", 0.85))
-    draw.text((185, 325), num_str, font=font_loaded, fill=blue)
-
-    # Accent vertical bar beside numeral
-    draw.rounded_rectangle([140, 380, 160, 760], radius=8, fill=orange)
+    draw.text((num_x + 10, num_y + 10), num_str, font=font_loaded, fill=_ACTIVE_THEME.tint("secondary", 0.85))
+    draw.text((num_x, num_y), num_str, font=font_loaded, fill=blue)
 
     # Upper-right framed preview visual (from chapter's first high-res graphic) or geometric emblem
     cx, cy = 1160, 535
@@ -1164,9 +1190,9 @@ def _build_chapter_separator_page(
     p_bg.paragraph_format.line_spacing = Pt(1)
     _insert_behind_page_image(p_bg, chap_bg)
 
-    # Push editable chapter title block cleanly into the curved Brand Orange lower half
+    # Push editable chapter title block cleanly into the curved Brand Orange lower half (safe clearance below blue curve)
     p_push = doc.add_paragraph()
-    p_push.paragraph_format.space_before = Pt(285)
+    p_push.paragraph_format.space_before = Pt(290)
     p_push.paragraph_format.space_after = Pt(0)
     p_push.paragraph_format.line_spacing = Pt(1)
 
@@ -1177,7 +1203,7 @@ def _build_chapter_separator_page(
     _set_table_cell_margins_zero(sep_tbl)
     _set_table_grid_and_bleed(sep_tbl, [CONTENT_WIDTH_DXA])
     sep_row = sep_tbl.rows[0]
-    _set_row_height(sep_row, round(10.4 * CM_TO_DXA), exact=False)
+    _set_row_height(sep_row, round(10.0 * CM_TO_DXA), exact=False)
     _enable_row_cant_split(sep_row)
 
     cell = sep_row.cells[0]
@@ -1189,8 +1215,8 @@ def _build_chapter_separator_page(
     p_num = cell.paragraphs[0]
     p_num.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p_num.paragraph_format.space_before = Pt(0)
-    p_num.paragraph_format.space_after = Pt(8)
-    r_num = p_num.add_run(f"CHAPTER - {chapter_number}")
+    p_num.paragraph_format.space_after = Pt(10)
+    r_num = p_num.add_run(f"CHAPTER {chapter_number}")
     _apply_run_spec(r_num, spec)
 
     p_title = cell.add_paragraph()
@@ -1199,7 +1225,10 @@ def _build_chapter_separator_page(
     p_title.paragraph_format.space_after = Pt(0)
     r_title = p_title.add_run(apply_casing(chapter_title, "upper"))
     _apply_run_spec(r_title, spec)
-    if len(chapter_title or "") > 55:
+    title_len = len(chapter_title or "")
+    if title_len > 90:
+        r_title.font.size = Pt(24)
+    elif title_len > 55:
         r_title.font.size = Pt(28)
 
 
@@ -1207,8 +1236,16 @@ def _build_chapter_separator_page(
 # Pedagogical Callout Boxes, Lists, Images & Tables
 # ---------------------------------------------------------------------------
 def _build_learning_objectives_box(doc: Document, chapter: StructuredChapter) -> None:
-    """Render the Chapter Title Header + Learning Objectives styled callout box."""
-    # Start chapter body cleanly on a new page after the chapter separator (zero redundant breaks / blank pages)
+    """Render the Chapter Title Header + Learning Objectives styled callout box on the chapter's first content page."""
+    # Start chapter body cleanly on a new page AFTER the chapter cover in BOTH MS Word and LibreOffice Writer
+    # (Putting page_break_before inside a table cell is ignored by LibreOffice, causing duplicate banners on the cover!)
+    p_break = doc.add_paragraph()
+    p_break.paragraph_format.page_break_before = True
+    p_break.paragraph_format.space_before = Pt(0)
+    p_break.paragraph_format.space_after = Pt(0)
+    p_break.paragraph_format.line_spacing = Pt(1)
+    p_break.paragraph_format.keep_with_next = True
+
     banner_tbl = doc.add_table(rows=1, cols=1)
     banner_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     _set_table_grid_and_bleed(banner_tbl, [CONTENT_WIDTH_DXA])
@@ -1220,11 +1257,10 @@ def _build_learning_objectives_box(doc: Document, chapter: StructuredChapter) ->
     _set_cell_borders(b_cell, bottom=("single", 18, HEX_BLUE))
     bp = b_cell.paragraphs[0]
     bp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    bp.paragraph_format.page_break_before = True
     bp.paragraph_format.space_before = Pt(0)
     bp.paragraph_format.space_after = Pt(0)
     bp.paragraph_format.keep_with_next = True
-    br1 = bp.add_run(f"CHAPTER - {chapter.chapter_number}: {apply_casing(chapter.chapter_title, 'upper')}")
+    br1 = bp.add_run(f"CHAPTER {chapter.chapter_number}: {apply_casing(chapter.chapter_title, 'upper')}")
     br1.font.name = STYLE_SPECS["chapter_separator"].font_name
     br1.font.size = Pt(18)
     br1.font.bold = True

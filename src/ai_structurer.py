@@ -541,7 +541,7 @@ def compute_integrity_report(raw_doc: RawDocument, structured: StructuredDocumen
     score_line = (
         f"[SCORE] Words Retained: {retention_pct:.1f}% | Chapters: {n_chapters} | Topics: {n_topics} | "
         f"Tables: {n_tables} | Figures: {n_figures} | Empty Chapters: {len(empty_chapters)} | "
-        f"Garbled Tokens: {gibberish_count}"
+        f"Unmatched/Fabricated Blocks: {grounding['unmatched_blocks']}"
     )
     grounding_line = grounding["grounding_line"]
     if qa_warnings:

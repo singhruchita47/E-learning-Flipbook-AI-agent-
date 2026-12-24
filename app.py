@@ -1562,7 +1562,8 @@ def _render_active_book_topbar() -> None:
         ret_pct = float(rep.get("retention_pct", 100.0))
         gib_cnt = int(rep.get("gibberish_count", 0))
         empty_chs = rep.get("empty_chapters") or []
-        qa_ok = (ret_pct >= 90.0) and (gib_cnt == 0) and (not empty_chs)
+        unmatched_cnt = int(rep.get("unmatched_blocks", 0))
+        qa_ok = (ret_pct >= 90.0) and (gib_cnt == 0) and (not empty_chs) and (unmatched_cnt == 0)
         pill_cls = "status-pill-ready" if qa_ok else "status-pill-warn"
         pill_txt = "QA PASS" if qa_ok else "QA CHECK"
         topics_cnt = rep.get("topics", sum(1 for c in ss.structured.chapters for b in c.blocks if b.block_type == "h1"))
@@ -1573,7 +1574,7 @@ def _render_active_book_topbar() -> None:
             f'<b>Retention:</b> {ret_pct:.1f}% ({rep.get("output_words", 0):,}/{rep.get("raw_words", 0):,} words)</div>'
             f'<div><b>{rep.get("chapters", 0)}</b> Ch · <b>{topics_cnt}</b> Topics · <b>{rep.get("tables", 0)}</b> Tbl · '
             f'<b>{rep.get("figures", 0)}</b> Fig · <b>{mcqs_cnt}</b> MCQs · '
-            f'<b>Gibberish:</b> {gib_cnt} · <b>Empty Ch:</b> {len(empty_chs)}</div>'
+            f'<b>Empty Ch:</b> {len(empty_chs)} · <b>Unmatched:</b> {unmatched_cnt}</div>'
             f'</div>',
             unsafe_allow_html=True,
         )
@@ -2238,6 +2239,7 @@ def main() -> None:
             ret_pct = float(rep.get("retention_pct", 100.0))
             gib_cnt = int(rep.get("gibberish_count", 0))
             empty_chs = rep.get("empty_chapters") or []
+            unmatched_cnt = int(rep.get("unmatched_blocks", 0))
             if ret_pct < 90.0:
                 st.warning(
                     f"Word retention is below 90% ({ret_pct:.1f}%): {rep.get('summary_line', '')}. "
@@ -2248,6 +2250,14 @@ def main() -> None:
                 st.warning(
                     f"Short or empty chapter(s) detected (<20 words or 0 body blocks): Chapters {empty_chs}.",
                     title="Empty chapter check",
+                )
+            if unmatched_cnt > 0:
+                u_samples = "; ".join((rep.get("unmatched_samples") or [])[:3])
+                st.warning(
+                    f"Source grounding check flagged {unmatched_cnt} unmatched/fabricated block(s)"
+                    + (f" ({u_samples})" if u_samples else "")
+                    + ".",
+                    title="Source grounding check",
                 )
             if gib_cnt > 0:
                 samples = ", ".join(rep.get("gibberish_samples") or [])

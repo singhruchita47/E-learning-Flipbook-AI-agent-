@@ -301,6 +301,7 @@ class TestQARegressionSuite(unittest.TestCase):
         self.assertIn(1, rep["empty_chapters"])
         self.assertFalse(rep["qa_passed"])
         self.assertIn("[SCORE] Words Retained:", rep["score_line"])
+        self.assertIn("Unmatched/Fabricated Blocks:", rep["score_line"])
 
     def test_typography_normalization_hyphenation_and_cross_page_stitch(self):
         """Ligatures, smart quotes, NBSP, hyphenated wraps, and cross-page paragraph stitching work accurately."""
