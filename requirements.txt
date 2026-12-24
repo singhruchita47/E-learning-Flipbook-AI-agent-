@@ -7,6 +7,7 @@ Pillow
 lxml
 pandas
 pymupdf
+pdfplumber>=0.11.0
 streamlit>=1.40.0
-docx2pdf
+docx2pdf; sys_platform == "win32" or sys_platform == "darwin"
 pywin32; sys_platform == "win32"

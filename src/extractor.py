@@ -2501,43 +2501,74 @@ def _extract_tables_hybrid(
     usable_lines: list[dict],
     page_width: float,
     page_height: float,
+    pdf_path: Optional[Path] = None,
+    page_index: Optional[int] = None,
 ) -> tuple[list[tuple[float, tuple[float, float, float, float], list[list[str]]]], list[tuple[float, float, float, float]]]:
-    """Hybrid PDF table extractor: fast grid-line extractor first, then PyMuPDF page.find_tables() fallback."""
+    """Hybrid PDF table extractor: fast grid-line extractor -> PyMuPDF page.find_tables() -> optional pdfplumber."""
     extracted_tables, table_rects = _fast_extract_tables_from_lines(page, usable_lines, page_width, page_height)
     if extracted_tables:
         return extracted_tables, table_rects
 
     cue = _page_has_table_cues(page, usable_lines, page_width, page_height)
-    if not cue or not hasattr(page, "find_tables"):
-        return extracted_tables, table_rects
-
-    # Fallback: PyMuPDF native find_tables() for horizontal-rule or aligned-column tables
-    try:
-        strategy = "lines_strict" if cue == "lines" else "text"
-        finder = page.find_tables(vertical_strategy=strategy, horizontal_strategy=strategy)
-        found_tables = getattr(finder, "tables", None) or []
-    except Exception:
+    if not cue:
         return extracted_tables, table_rects
 
     top_cut, bot_cut = page_height * 0.07, page_height * 0.93
-    for tb in found_tables:
-        bbox = getattr(tb, "bbox", None)
-        if not bbox or len(bbox) != 4:
-            continue
-        x0, y0, x1, y1 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
-        if y1 <= top_cut or y0 >= bot_cut:
-            continue
-        if (x1 - x0) > page_width * 0.96 and (y1 - y0) > page_height * 0.85:
-            continue
+
+    # Tier 2: PyMuPDF native find_tables() for horizontal-rule or aligned-column tables
+    if hasattr(page, "find_tables"):
         try:
-            raw_rows = tb.extract()
+            strategy = "lines_strict" if cue == "lines" else "text"
+            finder = page.find_tables(vertical_strategy=strategy, horizontal_strategy=strategy)
+            found_tables = getattr(finder, "tables", None) or []
         except Exception:
-            continue
-        rows = clean_table_rows(raw_rows or [])
-        if len(rows) >= 2 and len(rows[0]) >= 2 and sum(1 for r in rows for c in r if c) >= 4:
-            tb_box = (x0, y0, x1, y1)
-            table_rects.append(tb_box)
-            extracted_tables.append((y0, tb_box, rows))
+            found_tables = []
+
+        for tb in found_tables:
+            bbox = getattr(tb, "bbox", None)
+            if not bbox or len(bbox) != 4:
+                continue
+            x0, y0, x1, y1 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+            if y1 <= top_cut or y0 >= bot_cut:
+                continue
+            if (x1 - x0) > page_width * 0.96 and (y1 - y0) > page_height * 0.85:
+                continue
+            try:
+                raw_rows = tb.extract()
+            except Exception:
+                continue
+            rows = clean_table_rows(raw_rows or [])
+            if len(rows) >= 2 and len(rows[0]) >= 2 and sum(1 for r in rows for c in r if c) >= 4:
+                tb_box = (x0, y0, x1, y1)
+                table_rects.append(tb_box)
+                extracted_tables.append((y0, tb_box, rows))
+
+    # Tier 3: Optional pdfplumber fallback when installed (e.g. Streamlit Cloud) and Tier 2 found no tables
+    if not extracted_tables and pdf_path is not None and page_index is not None:
+        try:
+            import pdfplumber  # type: ignore
+
+            strat = "lines" if cue == "lines" else "text"
+            settings = {"vertical_strategy": strat, "horizontal_strategy": strat}
+            with pdfplumber.open(str(pdf_path)) as pdoc:
+                if 0 <= page_index < len(pdoc.pages):
+                    ppage = pdoc.pages[page_index]
+                    for ptb in ppage.find_tables(table_settings=settings) or []:
+                        bbox = getattr(ptb, "bbox", None)
+                        if not bbox or len(bbox) != 4:
+                            continue
+                        x0, y0, x1, y1 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+                        if y1 <= top_cut or y0 >= bot_cut:
+                            continue
+                        if (x1 - x0) > page_width * 0.96 and (y1 - y0) > page_height * 0.85:
+                            continue
+                        rows = clean_table_rows(ptb.extract() or [])
+                        if len(rows) >= 2 and len(rows[0]) >= 2 and sum(1 for r in rows for c in r if c) >= 4:
+                            tb_box = (x0, y0, x1, y1)
+                            table_rects.append(tb_box)
+                            extracted_tables.append((y0, tb_box, rows))
+        except Exception:
+            pass
 
     return extracted_tables, table_rects
 
@@ -2953,7 +2984,9 @@ def extract_pdf(
                             continue
                         usable_lines.append(info)
 
-                    extracted_tbls, table_rects = _extract_tables_hybrid(page, usable_lines, pw, ph)
+                    extracted_tbls, table_rects = _extract_tables_hybrid(
+                        page, usable_lines, pw, ph, pdf_path=Path(input_path), page_index=p_idx
+                    )
                     for ty, _, clean_rows in extracted_tbls:
                         page_items.append((ty, "table", clean_rows))
 
