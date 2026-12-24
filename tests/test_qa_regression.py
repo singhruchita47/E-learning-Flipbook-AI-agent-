@@ -454,6 +454,89 @@ class TestQARegressionSuite(unittest.TestCase):
         self.assertFalse(g_fail["grounding_passed"])
         self.assertIn("[GROUNDING] Unmatched/Fabricated Blocks: 1", g_fail["grounding_line"])
 
+    def test_answer_key_and_references_do_not_create_empty_chapter(self):
+        """Standalone Answer Key / Solutions / References at EOF attach to previous chapter with Empty Ch: 0."""
+        from src.extractor import StyleHint
+
+        raw_doc = RawDocument(
+            source_filename="three_chapters_with_ak.pdf",
+            inferred_subject_title="Data Structures Guide",
+            chapters=[
+                ChapterRawChunk(
+                    chapter_number=1,
+                    chapter_title="Arrays and Lists",
+                    blocks=[
+                        RawBlock(
+                            block_id=1,
+                            type="paragraph",
+                            text=(
+                                "Arrays store contiguous elements in memory for constant-time indexed access across "
+                                "numerical, text, and scientific computing workloads in modern programming languages."
+                            ),
+                        ),
+                    ],
+                ),
+                ChapterRawChunk(
+                    chapter_number=2,
+                    chapter_title="Stacks and Queues",
+                    blocks=[
+                        RawBlock(
+                            block_id=2,
+                            type="paragraph",
+                            text=(
+                                "Stacks follow last-in first-out ordering while queues follow first-in first-out "
+                                "scheduling for task buffers, printer spools, and breadth-first graph traversal."
+                            ),
+                        ),
+                    ],
+                ),
+                ChapterRawChunk(
+                    chapter_number=3,
+                    chapter_title="Trees and Graphs",
+                    blocks=[
+                        RawBlock(
+                            block_id=3,
+                            type="paragraph",
+                            text="Binary search trees maintain sorted keys for logarithmic lookup, insertion, and ordered traversal operations.",
+                        ),
+                        RawBlock(block_id=4, type="paragraph", text="Multiple Choice Questions", style_hint=StyleHint(is_bold=True)),
+                        RawBlock(
+                            block_id=5,
+                            type="paragraph",
+                            text="1. Which traversal visits root between left and right subtrees? a) Preorder b) Inorder c) Postorder d) Level order",
+                        ),
+                    ],
+                ),
+                ChapterRawChunk(
+                    chapter_number=4,
+                    chapter_title="Answer Key",
+                    blocks=[
+                        RawBlock(block_id=6, type="paragraph", text="1. (b)"),
+                    ],
+                ),
+                ChapterRawChunk(
+                    chapter_number=5,
+                    chapter_title="References",
+                    blocks=[
+                        RawBlock(block_id=7, type="paragraph", text="Cormen et al., Introduction to Algorithms, MIT Press."),
+                    ],
+                ),
+            ],
+        )
+        sdoc = structure_document(raw_doc)
+        # Must remain 3 chapters (NOT 4 or 5!)
+        self.assertEqual(len(sdoc.chapters), 3)
+        self.assertEqual([c.chapter_number for c in sdoc.chapters], [1, 2, 3])
+        # Empty Chapters must be 0 and grounding must pass cleanly
+        self.assertEqual(sdoc.integrity_report["empty_chapters"], [])
+        self.assertEqual(sdoc.integrity_report["unmatched_blocks"], 0)
+        # Answer Key attached cleanly to Chapter 3's MCQ
+        self.assertEqual(len(sdoc.chapters[2].mcqs), 1)
+        self.assertIn("b)", sdoc.chapters[2].mcqs[0].answer.lower())
+        # References preserved inside Chapter 3 (zero-drop)
+        ch3_text = " ".join(b.text for b in sdoc.chapters[2].blocks)
+        self.assertIn("Introduction to Algorithms", ch3_text)
+
 
 if __name__ == "__main__":
     unittest.main()

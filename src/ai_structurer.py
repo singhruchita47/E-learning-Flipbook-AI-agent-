@@ -1548,6 +1548,46 @@ def heuristic_structure_chapter(
     return chap
 
 
+_BACKMATTER_CHAP_TITLE_RE = re.compile(
+    r"^(?:(?:chapter|unit|module|section|appendix)\s*[-–—:.]?\s*[A-Za-z0-9]*\s*[-–—:.]?\s*)?"
+    r"(?:answer\s*keys?|answers?(?:\s+to\s+(?:mcqs?|exercises?|review\s+questions?|check\s+your\s+progress))?|"
+    r"solutions?(?:\s+to\s+(?:mcqs?|exercises?|problems?))?|"
+    r"references?|bibliography|further\s+reading|suggested\s+readings?|works\s+cited)\s*:?$",
+    re.IGNORECASE,
+)
+
+
+def _merge_backmatter_chunks(chunks: list[ChapterRawChunk]) -> list[ChapterRawChunk]:
+    """Attach trailing standalone Answer Key / Answers / Solutions / References chunks to the previous chapter
+    instead of turning them into a new numbered (and often empty/short) chapter.
+    """
+    if len(chunks) <= 1:
+        return list(chunks)
+
+    from src.extractor import RawBlock
+
+    merged: list[ChapterRawChunk] = []
+    for chunk in chunks:
+        title_clean = collapse_repeated_text(chunk.chapter_title or "").strip()
+        if merged and title_clean and _BACKMATTER_CHAP_TITLE_RE.match(title_clean):
+            prev = merged[-1]
+            next_id = max((b.block_id for b in prev.blocks), default=0) + 1
+            hdr_blk = RawBlock(
+                block_id=next_id,
+                type="paragraph",
+                text=title_clean,
+                style_hint=StyleHint(is_bold=True, style_name="Heading 1"),
+            )
+            merged[-1] = ChapterRawChunk(
+                chapter_number=prev.chapter_number,
+                chapter_title=prev.chapter_title,
+                blocks=list(prev.blocks) + [hdr_blk] + list(chunk.blocks),
+            )
+        else:
+            merged.append(chunk)
+    return merged
+
+
 def structure_document(
     raw_doc: RawDocument,
     subject_title_override: Optional[str] = None,
@@ -1559,15 +1599,18 @@ def structure_document(
     """Structure and enrich an extracted RawDocument chapter-by-chapter 100% offline."""
     del model_name, use_ai  # 100% offline — zero cloud APIs
 
-    doc_median_pt = _compute_median_body_pt(raw_doc)
+    effective_chunks = _merge_backmatter_chunks(raw_doc.chapters)
+    effective_raw = raw_doc.model_copy(update={"chapters": effective_chunks})
+
+    doc_median_pt = _compute_median_body_pt(effective_raw)
     classifier = get_offline_classifier()
     offline_tag = "aisect-offline-hybrid" if classifier.is_ready else "aisect-offline-rules"
 
     chapters_out: list[StructuredChapter] = []
     global_answer_keys: dict[int, dict[int, str]] = {}
-    total_chapters = len(raw_doc.chapters)
+    total_chapters = len(effective_chunks)
 
-    for idx, chunk in enumerate(raw_doc.chapters, start=1):
+    for idx, chunk in enumerate(effective_chunks, start=1):
         if progress_callback:
             progress_callback(idx, total_chapters, chunk.chapter_title)
 
@@ -1605,22 +1648,22 @@ def structure_document(
                         }
                     )
 
-    raw_subj = (subject_title_override or "").strip() or raw_doc.inferred_subject_title
+    raw_subj = (subject_title_override or "").strip() or effective_raw.inferred_subject_title
     subject_title = collapse_repeated_text(raw_subj)
     if is_generic_label(subject_title):
         from src.extractor import _clean_filename_title
 
-        subject_title = _clean_filename_title(raw_doc.source_filename)
-    cover_img = cover_image_override or raw_doc.cover_image_path
+        subject_title = _clean_filename_title(effective_raw.source_filename)
+    cover_img = cover_image_override or effective_raw.cover_image_path
 
     structured_doc = StructuredDocument(
         subject_title=subject_title,
-        source_filename=raw_doc.source_filename,
+        source_filename=effective_raw.source_filename,
         cover_image_path=cover_img,
         chapters=chapters_out,
         answer_keys=answer_keys_out,
         used_ai=False,
         model_name=offline_tag,
     )
-    structured_doc.integrity_report = compute_integrity_report(raw_doc, structured_doc)
+    structured_doc.integrity_report = compute_integrity_report(effective_raw, structured_doc)
     return structured_doc
