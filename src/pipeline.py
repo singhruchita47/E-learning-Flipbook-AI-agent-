@@ -1,10 +1,11 @@
-"""Shared pipeline helpers used by both the CLI (main.py) and the Studio UI (app.py).
+"""Shared 100% offline pipeline helpers used by both the CLI (main.py) and Studio UI (app.py).
 
 Speed model
 -----------
-1. Extraction + Gemini structuring run ONCE and are cached as `output/<stem>_structured.json`.
+1. Universal extraction (`extract_any`) + offline hybrid structuring (`structure_document`)
+   run ONCE and are cached as `output/<stem>_structured.json`.
 2. Everything after that (Copilot edit, Quick-Edit, "Edit Page") only re-runs the deterministic
-   layout: `build_docx_only()` (fast) and `export_pdf_only()` (slow - MS Word / docx2pdf on big books).
+   layout: `build_docx_only()` (fast) and `export_pdf_only()` (MS Word / LibreOffice).
 3. Both steps are CONTENT-ADDRESSED CACHED in `output/_render_cache/<stem>/<hash>.{docx,pdf}`.
    The hash covers the structured JSON, the palette, the doc_builder source and the logo files, so
    returning to a palette / content state that was already rendered is a file copy, not a Word run.
@@ -20,12 +21,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from src.ai_structurer import StructuredDocument, structure_document
 from src import doc_builder as _doc_builder_module
+from src.ai_structurer import StructuredDocument, structure_document
 from src.config import CONVERTED_DIR, LOGO_INDIA_PATH, LOGO_PATH, OUTPUT_DIR, PROJECTS_DIR, TEMP_IMAGES_DIR
 from src.doc_builder import build_formatted_docx, theme_from_document
-from src.extractor import extract_docx
-from src.legacy_converter import clean_stem, ensure_docx
+from src.legacy_converter import clean_stem, extract_any
 from src.pdf_exporter import export_docx_to_pdf
 from src.theme import Theme, make_theme
 
@@ -40,6 +40,7 @@ class PipelineResult:
     pdf_path: Optional[Path]
     engine: str
     json_path: Path
+    integrity_report: Optional[dict] = None
 
 
 def structured_json_path(stem: str) -> Path:
@@ -131,7 +132,7 @@ def _cache_store(src: Path, stem: str, key: str, ext: str) -> None:
         for old in entries[_CACHE_KEEP:]:
             old.unlink(missing_ok=True)
     except OSError:
-        pass  # the cache is an optimisation only
+        pass
 
 
 def clear_render_cache(stem: Optional[str] = None) -> None:
@@ -164,10 +165,7 @@ def export_pdf_only(
     theme: Optional[Theme] = None,
     use_cache: bool = True,
 ) -> tuple[Path, str]:
-    """Structured JSON -> `<stem>_FlipBook.pdf` (builds the DOCX first if needed). Cache-aware.
-
-    Returns (pdf_path, engine_label). On a cache hit the engine label is 'Render cache (instant)'.
-    """
+    """Structured JSON -> `<stem>_FlipBook.pdf` (builds the DOCX first if needed). Cache-aware."""
     out_docx = build_docx_only(structured, stem, theme, use_cache=use_cache)
     out_pdf = OUTPUT_DIR / f"{stem}_FlipBook.pdf"
     key = render_key(structured, theme)
@@ -188,7 +186,7 @@ def rebuild_outputs(
     export_pdf: bool = True,
     use_cache: bool = True,
 ) -> tuple[Path, Optional[Path], str]:
-    """Fast path: structured JSON -> *_Formatted.docx (+ *_FlipBook.pdf). No extraction, no LLM."""
+    """Fast path: structured JSON -> *_Formatted.docx (+ *_FlipBook.pdf). No extraction, no ML re-run."""
     out_docx = build_docx_only(structured, stem, theme, use_cache=use_cache)
     if not export_pdf:
         return out_docx, None, "Skipped"
@@ -201,14 +199,14 @@ def run_full_pipeline(
     *,
     subject_override: Optional[str] = None,
     cover_image_override: Optional[str] = None,
-    model_name: str = "gemini-2.5-flash",
-    use_ai: bool = True,
+    model_name: str = "aisect-offline-hybrid",
+    use_ai: bool = False,
     export_pdf: bool = True,
     theme: Optional[Theme] = None,
     cover_style: str = "classic",
     progress: Optional[ProgressFn] = None,
 ) -> PipelineResult:
-    """Extraction -> structuring -> DOCX -> PDF for ONE manuscript (.docx, .doc, or extension-less Word file)."""
+    """Universal extraction -> 100% offline structuring -> DOCX -> PDF for ONE manuscript."""
 
     def _p(stage: str, frac: float, msg: str) -> None:
         if progress:
@@ -217,21 +215,29 @@ def run_full_pipeline(
     src = Path(input_path)
     stem = clean_stem(src.name)
 
-    _p("prepare", 0.04, "Checking file type / converting legacy .doc if needed...")
-    docx_in = ensure_docx(src, CONVERTED_DIR)
+    _p("prepare", 0.04, "Detecting file format by magic bytes...")
+    _p("extract", 0.08, "Extracting paragraphs, tables and images in reading order...")
 
-    _p("extract", 0.12, "Extracting paragraphs, tables and images in reading order...")
-    raw_doc = extract_docx(docx_in, temp_images_dir=TEMP_IMAGES_DIR)
+    def _ext_page(page_no: int, total_pages: int, msg: str) -> None:
+        _p("extract", 0.08 + 0.16 * (page_no / max(total_pages, 1)), msg)
+
+    raw_doc = extract_any(
+        src,
+        temp_images_dir=TEMP_IMAGES_DIR,
+        converted_dir=CONVERTED_DIR,
+        clean_temp_images=True,
+        progress_callback=_ext_page,
+    )
 
     def _chap(idx: int, total: int, title: str) -> None:
-        _p("structure", 0.20 + 0.45 * (idx / max(total, 1)), f"Structuring chapter {idx}/{total}: {title}")
+        _p("structure", 0.25 + 0.40 * (idx / max(total, 1)), f"Structuring chapter {idx}/{total} (offline): {title}")
 
     structured = structure_document(
         raw_doc,
         subject_title_override=subject_override,
         cover_image_override=cover_image_override,
-        model_name=model_name,
-        use_ai=use_ai,
+        model_name="aisect-offline-hybrid",
+        use_ai=False,
         progress_callback=_chap,
     )
     structured.cover_style = cover_style
@@ -250,4 +256,12 @@ def run_full_pipeline(
         out_pdf, engine = export_pdf_only(structured, stem, resolved)
 
     _p("done", 1.0, "Done")
-    return PipelineResult(structured, stem, out_docx, out_pdf, engine, json_path)
+    return PipelineResult(
+        structured,
+        stem,
+        out_docx,
+        out_pdf,
+        engine,
+        json_path,
+        integrity_report=structured.integrity_report,
+    )

@@ -525,7 +525,7 @@ html,body{margin:0;height:100%;font-family:"Segoe UI",Arial,sans-serif;backgroun
  <div id="bar">
   <button class="btn" id="bThumbs" title="Thumbnails">&#9776;</button><div class="sep"></div>
   <button class="btn" id="bPrev" title="Previous (&larr;)">&#9664;</button>
-  <input id="pageNo" type="text" value="1"><span id="pageTotal">/ 1</span>
+  <input id="pageNo" type="text" value="1" aria-label="Page number" autocomplete="off"><span id="pageTotal">/ 1</span>
   <button class="btn" id="bNext" title="Next (&rarr;)">&#9654;</button><div class="sep"></div>
   <button class="btn" id="bZoomOut" title="Zoom out (-)">&minus;</button><span id="zoomLbl">100%</span>
   <button class="btn" id="bZoomIn" title="Zoom in (+)">+</button>

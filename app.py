@@ -1,56 +1,50 @@
-"""AISECT Learn Flip-Book Studio — full-width reader workspace.
+"""AISECT Learn Flip-Book Studio — 100% offline full-width reader workspace.
 
 Layout
-  Sidebar   : manuscript upload / batch select, AI & export settings, resume saved book
+  Header    : Dual-brand AISECT Learn hero banner
+  Upload    : Centered Upload File card + Saved / Previously Uploaded Files selector (no left sidebar)
   Top bar   : Studio Action Bar (palette swatches + pickers, ✏️ Edit Page, quick downloads)
-  Main      : Flip-Book Reader at 100% width (+ Quick-Edit, Outline tabs)
+  Main      : Flip-Book Reader at 100% width (+ Quick-Edit, Outline & Downloads tabs)
   Floating  : ✨ AISECT Copilot pill (bottom-right) -> popup chat that knows the page you are viewing
 
 Speed model
   * Palette changes are previewed instantly in the browser (live recolor of the pages on screen).
     The real DOCX / PDF is only rebuilt when the user asks to download (render results are cached).
-  * Extraction + Gemini structuring run once; every later edit re-runs layout only.
+  * Universal extraction + local hybrid structuring run once; every later edit re-runs layout only.
+  * STRICTLY ZERO paid cloud LLM APIs or API keys required.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import inspect
-import os
 import time
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-from dotenv import load_dotenv
 from PIL import Image
 
-from src.config import PROJECT_ROOT
-
-# --- load GEMINI_API_KEY from <project>/.env before anything reads the environment -------------------
-load_dotenv(PROJECT_ROOT / ".env")
-load_dotenv()
-
-from src import chat_agent  # noqa: E402  (must come after load_dotenv)
-from src.ai_structurer import (  # noqa: E402
+from src import chat_agent
+from src.ai_structurer import (
     ContentBlock,
-    MissingApiKeyError,
     StructuredDocument,
     _apply_hierarchical_numbering,
-    _get_api_key,
 )
-from src.config import (  # noqa: E402
+from src.config import (
     ASSETS_DIR,
     IMAGE_MIN_RES_WIDTH_PX,
     INPUT_DIR,
     LOGO_INDIA_PATH,
     LOGO_PATH,
+    OUTPUT_DIR,
     PROJECTS_DIR,
     UPLOADS_DIR,
 )
-from src.legacy_converter import list_input_files, sniff_format  # noqa: E402
-from src.page_mapper import build_page_map  # noqa: E402
-from src.pipeline import (  # noqa: E402
+from src.legacy_converter import list_input_files, sniff_format
+from src.page_mapper import build_page_map
+from src.pipeline import (
     build_docx_only,
     list_cached_projects,
     load_structured,
@@ -58,20 +52,22 @@ from src.pipeline import (  # noqa: E402
     run_full_pipeline,
     save_structured,
 )
-from src.theme import DEFAULT_THEME, PRESETS, Theme, make_theme  # noqa: E402
-from src.viewer import build_viewer_html, render_viewer  # noqa: E402
+from src.theme import DEFAULT_THEME, PRESETS, Theme, make_theme
+from src.viewer import build_viewer_html, render_viewer
 
 st.set_page_config(
     page_title="AISECT Learn Flip-Book Studio",
     page_icon="📘",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
 ss = st.session_state
 
-ENGINE_AI = "Gemini AI"
-ENGINE_OFFLINE = "Offline rule-based (no API key)"
+SAVED_UPLOADS_DIR = OUTPUT_DIR / "saved_uploads"
+SAVED_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+
+ENGINE_OFFLINE = "Offline Hybrid (Local ML + Layout Rules)"
 COVER_LABELS = {
     "classic": "Classic — AISECT curved hero",
     "premium": "Premium — dark executive gradient",
@@ -93,6 +89,7 @@ _DEFAULTS = {
     "pdf_path": None,
     "engine": "",
     "page_map": None,
+    "integrity_report": None,
     "primary_color": "#" + DEFAULT_THEME.primary,
     "secondary_color": "#" + DEFAULT_THEME.secondary,
     "preset_choice": DEFAULT_THEME.name,
@@ -113,15 +110,18 @@ _DEFAULTS = {
     "pending_action": None,
     "export_pdf": True,
     "last_render_s": None,
-    "engine_choice": ENGINE_AI if _get_api_key() else ENGINE_OFFLINE,  # never offline when .env has a key
+    "staged_signature": None,
+    "uploader_ver": 0,
+    "saved_notice": None,
 }
 for _k, _v in _DEFAULTS.items():
     ss.setdefault(_k, _v)
 
 
 def _stretch(fn) -> dict:
-    """Full-width kwargs working on both old (use_container_width) and new (width='stretch') Streamlit."""
-    return {"width": "stretch"} if "width" in inspect.signature(fn).parameters else {"use_container_width": True}
+    """Full-width kwargs using modern width='stretch' (no deprecated use_container_width)."""
+    del fn
+    return {"width": "stretch"}
 
 
 # ---------------------------------------------------------------------------
@@ -167,43 +167,123 @@ h1, h2, h3, h4, .studio-hero-title, .section-badge, .sidebar-card-title,
     font-family: 'Plus Jakarta Sans', 'Inter', sans-serif !important;
 }
 
-/* ---- Hide Streamlit Default Clutter & Keep Sidebar Expand Toggle Visible ---- */
+/* ---- Hide Streamlit Default Clutter & Left Sidebar Completely ---- */
 #MainMenu, footer, [data-testid="stDecoration"], [data-testid="stMainMenu"],
 [data-testid="stToolbarActions"], [data-testid="stAppDeployButton"],
-[data-testid="stStatusWidget"], .stAppDeployButton {
+[data-testid="stStatusWidget"], .stAppDeployButton,
+[data-testid="stSidebar"], [data-testid="collapsedControl"],
+[data-testid="stExpandSidebarButton"] {
     display: none !important;
     visibility: hidden !important;
 }
 header[data-testid="stHeader"] {
     background: transparent !important;
-    height: auto !important;
-    min-height: 2.2rem !important;
+    height: 0.4rem !important;
+    min-height: 0.4rem !important;
     pointer-events: none !important;
 }
 [data-testid="stToolbar"] {
     background: transparent !important;
     pointer-events: none !important;
 }
-[data-testid="stExpandSidebarButton"] {
-    pointer-events: auto !important;
+.block-container {
+    padding: 1.35rem 2.0rem 4.75rem 2.0rem !important;
+    max-width: 100% !important;
+}
+
+/* ---- Centered Upload Card & Saved Files Workspace ---- */
+.st-key-upload_card, .st-key-saved_card {
+    background: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 16px !important;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06) !important;
+    padding: 1.35rem 1.65rem 1.25rem 1.65rem !important;
+    margin-bottom: 0.95rem !important;
+}
+.st-key-upload_card {
+    border-top: 4px solid #E36C0A !important;
+}
+.st-key-saved_card {
+    border-top: 4px solid #124395 !important;
+}
+.st-key-saved_card {
+    padding: 0.95rem 1.05rem 0.85rem 1.05rem !important;
+}
+.st-key-saved_card .upload-card-title {
+    font-size: 1.02rem;
+}
+.st-key-saved_card .upload-card-hdr {
+    margin-bottom: 0.4rem;
+}
+.st-key-saved_card [data-testid="stCaptionContainer"] {
+    font-size: 0.76rem !important;
+}
+.st-key-saved_card button[kind="secondary"] {
+    background: #FFFFFF !important;
+    color: #475569 !important;
+    border: 1.5px solid #CBD5E1 !important;
+}
+.st-key-saved_card button[kind="secondary"]:hover:not(:disabled) {
+    border-color: #124395 !important;
+    color: #124395 !important;
+}
+.upload-card-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.45rem;
+    flex-wrap: wrap;
+}
+.upload-card-title {
+    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif !important;
+    color: #0F172A;
+    font-size: 1.22rem;
+    font-weight: 800;
+    letter-spacing: -0.015em;
+    margin: 0;
+}
+.upload-card-sub {
+    color: #475569;
+    font-size: 0.85rem;
+    margin: 0 0 0.75rem 0;
+    line-height: 1.45;
+}
+.st-key-upload_card [data-testid="stFileUploaderDropzone"] {
+    background: #FFFBF7 !important;
+    border: 2px dashed #E36C0A !important;
+    border-radius: 12px !important;
+    padding: 1.15rem 1rem !important;
+}
+.st-key-upload_card [data-testid="stFileUploaderDropzone"] button {
     background: #124395 !important;
-    border: 1.5px solid #E36C0A !important;
-    border-radius: 10px !important;
-    box-shadow: 0 4px 12px rgba(18, 67, 149, 0.28) !important;
     color: #FFFFFF !important;
-    margin: 0.25rem 0 0 0.35rem !important;
+    border: 1px solid #0E357A !important;
+    border-radius: 9px !important;
+    font-weight: 700 !important;
 }
-[data-testid="stExpandSidebarButton"] svg {
-    fill: #FFFFFF !important;
-    color: #FFFFFF !important;
-}
-[data-testid="stExpandSidebarButton"]:hover {
+.st-key-upload_card [data-testid="stFileUploaderDropzone"] button:hover {
     background: #E36C0A !important;
     border-color: #C85D06 !important;
 }
-.block-container {
-    padding: 2.05rem 1.5rem 4.75rem 1.5rem !important;
-    max-width: 100% !important;
+.qa-inline-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.85rem;
+    flex-wrap: wrap;
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-left: 5px solid #124395;
+    border-radius: 12px;
+    padding: 0.55rem 0.95rem;
+    margin-bottom: 0.65rem;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+    font-size: 0.82rem;
+    color: #334155;
+}
+.qa-inline-bar b {
+    color: #0F172A;
 }
 
 /* ---- Executive Dual-Brand Hero Section (#E36C0A Orange + #124395 Royal Blue) ---- */
@@ -343,6 +423,25 @@ header[data-testid="stHeader"] {
     color: #124395;
     letter-spacing: 0.04em;
     white-space: nowrap;
+}
+@media (max-width: 980px) {
+    .studio-hero {
+        padding: 0.72rem 0.95rem 0.85rem 0.95rem;
+    }
+    .studio-hero-left {
+        flex: 1 1 100%;
+        gap: 0.65rem;
+    }
+    .studio-hero-divider {
+        display: none;
+    }
+    .studio-hero-title {
+        font-size: 1.16rem !important;
+    }
+    .studio-hero-logo {
+        max-height: 32px;
+        max-width: 130px;
+    }
 }
 
 /* ---- AISECT Royal Blue Executive Sidebar (#124395 + #E36C0A Highlights) ---- */
@@ -1047,7 +1146,7 @@ def _push_history() -> None:
 
 
 def _rebuild(theme: Theme | None = None) -> None:
-    """Full layout rebuild (DOCX + PDF) from the cached structured JSON — no extraction, no Gemini."""
+    """Full layout rebuild (DOCX + PDF) from the cached structured JSON — no extraction, 100% offline."""
     theme = theme or _sel_theme()
     doc: StructuredDocument = ss.structured
     doc.theme_primary, doc.theme_secondary = theme.primary, theme.secondary
@@ -1074,6 +1173,25 @@ def _sync_docx() -> None:
     ss.docx_theme = (theme.primary, theme.secondary)
 
 
+def _clear_active_book() -> None:
+    """Reset active book session state and byte cache so stale previews never linger."""
+    ss.structured = None
+    ss.stem = ""
+    ss.docx_path = None
+    ss.pdf_path = None
+    ss.engine = ""
+    ss.page_map = None
+    ss.integrity_report = None
+    ss.chat = []
+    ss.history = []
+    ss.dirty = False
+    ss.edit_open = False
+    ss.current_page = 1
+    ss.goto_page = 0
+    ss.batch_results = []
+    _read_bytes.clear()
+
+
 def _activate(structured: StructuredDocument, stem: str, docx_path, pdf_path, engine: str, theme: Theme) -> None:
     ss.structured = structured
     ss.stem = stem
@@ -1081,6 +1199,7 @@ def _activate(structured: StructuredDocument, stem: str, docx_path, pdf_path, en
     ss.pdf_path = str(pdf_path) if pdf_path else None
     ss.engine = engine
     ss.page_map = build_page_map(pdf_path, structured) if pdf_path else None
+    ss.integrity_report = structured.integrity_report
     ss.chat, ss.history = [], []
     ss.dirty = False
     ss.qe_ver += 1
@@ -1164,12 +1283,12 @@ def _render_header() -> None:
                         <div class="studio-hero-title-row">
                             <h1 class="studio-hero-title"><span class="hero-brand-blue">AISECT Learn</span> <span class="hero-brand-orange">Flip-Book Studio</span></h1>
                             <div class="studio-hero-pills">
-                                <span class="hero-pill hero-pill-orange">AI-Powered</span>
+                                <span class="hero-pill hero-pill-orange">100% Offline Engine</span>
                                 <span class="hero-pill hero-pill-blue">A4 Print Ready</span>
                                 <span class="hero-pill hero-pill-slate">● Live Preview</span>
                             </div>
                         </div>
-                        <p class="studio-hero-subtitle">Automated AI E-Book Formatting, Live Palette Preview &amp; Interactive Page Editor</p>
+                        <p class="studio-hero-subtitle"><strong>AISECT Learn</strong> | Better Education, Better Careers — Automated A4 Flip-Book Formatting &amp; Interactive Page Editor</p>
                     </div>
                 </div>
                 {right_html}
@@ -1181,118 +1300,297 @@ def _render_header() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Sidebar
+# Persistent Saved-Uploads Helpers & Centered Upload Workspace
 # ---------------------------------------------------------------------------
-def _render_sidebar() -> dict:
-    out: dict = {"generate": False, "sources": [], "opts": {}, "open_project": None}
-    with st.sidebar:
-        input_files = list_input_files(INPUT_DIR)
-        st.markdown(
-            f'<div class="sidebar-card-hdr">'
-            f'<div class="sidebar-card-top"><span class="sidebar-card-title">Manuscript Workspace</span>'
-            f'<span class="status-pill status-pill-info">{len(input_files)} in /input</span></div>'
-            f'<div class="sidebar-card-sub">Upload manuscripts or pick queued files to generate a flip-book.</div>'
-            f'</div>',
-            unsafe_allow_html=True,
-        )
-        uploads = st.file_uploader(
-            "Drag & drop one or more manuscripts (.docx or legacy .doc)",
-            accept_multiple_files=True,
-            type=None,
-            help="Legacy .doc files (and Word files with no extension) are converted to .docx automatically via MS Word or LibreOffice.",
-        )
-        picked = st.multiselect(
-            "…or select from the /input folder (single or batch)",
-            options=[p.name for p in input_files],
-            placeholder="Choose files from /input",
-        )
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
-        selected_count = len(uploads or []) + len(picked)
-        if selected_count:
+
+def _format_file_size(size_bytes: int) -> str:
+    if size_bytes >= 1024 * 1024:
+        return f"{size_bytes / (1024 * 1024):.2f} MB"
+    if size_bytes >= 1024:
+        return f"{size_bytes / 1024:.1f} KB"
+    return f"{size_bytes} B"
+
+
+def _list_saved_files() -> list[dict]:
+    """Return deduplicated list of saved uploads + /input manuscripts, newest first."""
+    SAVED_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    entries: list[dict] = []
+    seen_hashes: set[str] = set()
+    seen_names: set[str] = set()
+
+    raw_paths: list[tuple[Path, str]] = []
+    for p in list_input_files(SAVED_UPLOADS_DIR):
+        raw_paths.append((p, "saved"))
+    for p in list_input_files(INPUT_DIR):
+        raw_paths.append((p, "input"))
+
+    raw_paths.sort(key=lambda pair: pair[0].stat().st_mtime, reverse=True)
+    for p, origin in raw_paths:
+        try:
+            digest = _file_sha256(p)
+            st_info = p.stat()
+        except OSError:
+            continue
+        norm_name = p.name.lower()
+        if digest in seen_hashes or norm_name in seen_names:
+            continue
+        seen_hashes.add(digest)
+        seen_names.add(norm_name)
+        entries.append(
+            {
+                "path": p,
+                "name": p.name,
+                "size": st_info.st_size,
+                "size_str": _format_file_size(st_info.st_size),
+                "mtime": st_info.st_mtime,
+                "origin": origin,
+                "deletable": origin == "saved",
+            }
+        )
+    return entries
+
+
+def _persist_uploaded_file(uploaded) -> Path:
+    """Save an uploaded file into output/saved_uploads/, avoiding duplicates by hash or filename."""
+    SAVED_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    raw_bytes = bytes(uploaded.getbuffer())
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    safe_name = Path(uploaded.name).name
+
+    # Reuse existing file if identical content already saved in saved_uploads/ or input/
+    for folder in (SAVED_UPLOADS_DIR, INPUT_DIR):
+        if not folder.exists():
+            continue
+        for existing in list_input_files(folder):
+            try:
+                if _file_sha256(existing) == digest:
+                    return existing
+            except OSError:
+                continue
+
+    dst = SAVED_UPLOADS_DIR / safe_name
+    if dst.exists():
+        # Different content with the same filename -> keep both cleanly without overwriting
+        stem = dst.stem
+        suffix = dst.suffix
+        dst = SAVED_UPLOADS_DIR / f"{stem}_{digest[:6]}{suffix}"
+    dst.write_bytes(raw_bytes)
+    return dst
+
+
+def _delete_saved_file(path: Path) -> None:
+    """Safely delete a user-saved file inside output/saved_uploads/."""
+    try:
+        if SAVED_UPLOADS_DIR.resolve() in path.resolve().parents and path.exists():
+            path.unlink()
+            ss.uploader_ver += 1  # prevent an active uploader widget from immediately re-saving the deleted file
+            ss.saved_notice = f"Deleted saved file '{path.name}'."
+    except OSError as exc:
+        ss.saved_notice = f"Could not delete '{path.name}': {exc}"
+
+
+def _render_upload_workspace() -> dict:
+    """Centered Upload File card + Saved / Previously Uploaded Files selector (no sidebar)."""
+    out: dict = {"generate": False, "sources": [], "opts": {}, "open_project": None}
+    saved_entries = _list_saved_files()
+
+    left_col, right_col = st.columns([1.8, 1], gap="medium")
+    with left_col:
+        # ---- Left column: Upload File card ----
+        with st.container(key="upload_card", border=True):
             st.markdown(
-                f'<div class="sidebar-card-sub" style="margin:.15rem 0 .45rem 0;">'
-                f'<span class="status-pill status-pill-ready">● {selected_count} file(s) staged for build</span></div>',
+                '<div class="upload-card-hdr">'
+                '<h2 class="upload-card-title">📤 Upload File</h2>'
+                '<span class="status-pill status-pill-info">PDF · DOCX · DOC · TXT · MD</span>'
+                '</div>'
+                '<p class="upload-card-sub">'
+                'Drop any raw manuscript below to convert it into a print-ready A4 AISECT Learn Flip-Book. '
+                'Uploaded files are saved automatically for quick reuse.'
+                '</p>',
                 unsafe_allow_html=True,
             )
 
-        with st.expander("⚙️ AI & export settings", expanded=False):
-            key_in = st.text_input(
-                "Gemini API key (optional override)",
-                type="password",
-                placeholder="Loaded from .env" if _get_api_key() else "Paste GEMINI_API_KEY…",
+            uploads = st.file_uploader(
+                "Upload a manuscript (.pdf, .docx, .doc, .txt, .md)",
+                type=["pdf", "docx", "doc", "txt", "md", "rtf"],
+                accept_multiple_files=True,
+                key=f"main_uploader_{ss.uploader_ver}",
+                label_visibility="collapsed",
+                help="Supports .pdf, .docx, legacy .doc, .txt, and .md files — verified automatically by file signature.",
             )
-            if key_in.strip():
-                os.environ["GEMINI_API_KEY"] = key_in.strip()
-            st.radio(
-                "Structuring & Copilot engine",
-                [ENGINE_AI, ENGINE_OFFLINE],
-                key="engine_choice",
-                help="Gemini structures the manuscript once and powers the Copilot chat. Offline mode uses deterministic heuristics.",
-            )
-            if _get_api_key():
-                st.success("🔑 Gemini API key detected (.env)", icon=None)
-            elif ss.engine_choice == ENGINE_AI:
-                st.warning("No Gemini key found. Add GEMINI_API_KEY to your .env file or paste it above.")
-            use_ai = ss.engine_choice == ENGINE_AI
-            model_choice = st.selectbox("Structuring model", ["gemini-2.5-flash", "gemini-2.5-pro"], disabled=not use_ai)
-            st.checkbox("Export Flip-Book PDF", key="export_pdf")
-            st.caption("Copilot chat always uses gemini-2.5-flash.")
 
-        with st.expander("🎨 Cover & title options"):
-            subject = st.text_input("Subject name (cover & header)", placeholder="Auto-detect from manuscript")
-            cover_style = st.selectbox("Cover design", list(COVER_LABELS), format_func=lambda k: COVER_LABELS[k])
-            cover_img = st.file_uploader("Cover image (optional)", type=["png", "jpg", "jpeg"], key="gen_cover")
-
-        out["generate"] = st.button(
-            "Generate Flip-Book", type="primary", disabled=not bool(uploads or picked), **_stretch(st.button)
-        )
-
-        cached = list_cached_projects()
-        if cached:
-            with st.expander(f"📚 Resume a saved book ({len(cached)})"):
-                choice = st.selectbox(
-                    "Cached *_structured.json (no AI re-run)",
-                    options=cached,
-                    format_func=lambda p: p.name.replace("_structured.json", ""),
+            uploaded_paths: list[Path] = []
+            if uploads:
+                for up in uploads:
+                    uploaded_paths.append(_persist_uploaded_file(up))
+                # Refresh saved list so newly uploaded files appear immediately below
+                saved_entries = _list_saved_files()
+                st.markdown(
+                    f'<div style="margin:0.15rem 0 0.55rem 0;">'
+                    f'<span class="status-pill status-pill-ready">● {len(uploaded_paths)} file(s) ready &amp; saved locally</span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
                 )
-                if st.button("Open in Studio", **_stretch(st.button)):
-                    out["open_project"] = choice
 
-        st.markdown(
-            '<div class="sidebar-tip-box"><b>Studio Tip:</b> Colour palette swatches, <b>✏️ Edit Page</b>, and '
-            '<b>DOCX / PDF</b> downloads live in the white toolbar directly above the reader.</div>',
+            # Centered main Generate Flip-Book CTA
+            g_l, g_c, g_r = st.columns([0.18, 0.64, 0.18])
+            gen_uploaded = g_c.button(
+                "Generate Flip-Book",
+                key="btn_generate_upload",
+                type="primary",
+                disabled=not bool(uploaded_paths),
+                **_stretch(st.button),
+            )
+
+            # Tucked-away settings right below the button (collapsed by default)
+            with st.expander("⚙️ AI & export settings · Cover & title options", expanded=False):
+                set_c1, set_c2 = st.columns(2)
+                with set_c1:
+                    st.markdown("**AI & export settings**")
+                    st.caption(
+                        f"Engine: **{ENGINE_OFFLINE}** — local ML tagger + deterministic layout rules. "
+                        "Zero paid API keys or rate limits."
+                    )
+                    st.checkbox("Export Flip-Book PDF", key="export_pdf")
+                with set_c2:
+                    st.markdown("**Cover & title options**")
+                    subject = st.text_input("Subject name (cover & header)", placeholder="Auto-detect from manuscript", key="opt_subject")
+                    cover_style = st.selectbox(
+                        "Cover design", list(COVER_LABELS), format_func=lambda k: COVER_LABELS[k], key="opt_cover_style"
+                    )
+                    cover_img = st.file_uploader("Cover image (optional)", type=["png", "jpg", "jpeg"], key="gen_cover")
+
+    # ---- Right column: compact Saved Files side card ----
+    with right_col:
+        with st.container(key="saved_card", border=True):
+            st.markdown(
+                f'<div class="upload-card-hdr">'
+                f'<h2 class="upload-card-title">📁 Saved Files</h2>'
+                f'<span class="status-pill status-pill-ready">{len(saved_entries)} available</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+            if ss.saved_notice:
+                st.info(ss.saved_notice)
+                ss.saved_notice = None
+
+            gen_saved = False
+            chosen_saved_path: Path | None = None
+            if saved_entries:
+                labels = [f"{e['name']} ({e['size_str']})" for e in saved_entries]
+                sel_idx = st.selectbox(
+                    "Select a saved file",
+                    options=list(range(len(saved_entries))),
+                    format_func=lambda i: labels[i],
+                    key="saved_file_select",
+                    label_visibility="collapsed",
+                )
+                chosen_entry = saved_entries[sel_idx]
+                chosen_saved_path = chosen_entry["path"]
+                st.caption(
+                    f"{'Saved upload' if chosen_entry['origin'] == 'saved' else 'Library /input'} · {chosen_entry['size_str']}"
+                )
+                b_col, d_col = st.columns(2)
+                gen_saved = b_col.button(
+                    "Generate",
+                    key="btn_generate_saved",
+                    type="primary",
+                    **_stretch(st.button),
+                )
+                if d_col.button(
+                    "Delete",
+                    key=f"btn_del_saved_{chosen_entry['name']}",
+                    type="secondary",
+                    icon=":material/delete:",
+                    disabled=not chosen_entry["deletable"],
+                    help="Remove this uploaded copy from Saved Files" if chosen_entry["deletable"] else "Built-in /input library files are protected",
+                    **_stretch(st.button),
+                ):
+                    _delete_saved_file(chosen_entry["path"])
+                    st.rerun()
+            else:
+                st.caption("No saved files yet. Uploaded documents are saved here automatically.")
+
+            cached = list_cached_projects()
+            if cached:
+                with st.expander(f"📚 Instant Resume: Previously Formatted Books ({len(cached)})", expanded=False):
+                    choice = st.selectbox(
+                        "Open an already-formatted flip-book",
+                        options=cached,
+                        format_func=lambda p: p.name.replace("_structured.json", ""),
+                        key="resume_cached_select",
+                    )
+                    if st.button("Open in Studio", key="btn_open_cached", type="secondary", **_stretch(st.button)):
+                        out["open_project"] = choice
+
+    opts = {
+        "subject": (subject or "").strip() or None,
+        "cover_style": cover_style,
+        "cover_img": cover_img,
+        "model": "aisect-offline-hybrid",
+        "use_ai": False,
+    }
+    if gen_uploaded and uploaded_paths:
+        out["generate"] = True
+        out["sources"] = uploaded_paths
+        out["opts"] = opts
+    elif gen_saved and chosen_saved_path is not None:
+        out["generate"] = True
+        out["sources"] = [chosen_saved_path]
+        out["opts"] = opts
+
+    return out
+
+
+def _render_active_book_topbar() -> None:
+    """Compact full-width bar above an active flip-book: return to Upload/Saved Files + QA Scorecard summary."""
+    rep = ss.integrity_report or (ss.structured.integrity_report if ss.structured is not None else None)
+    c_back, c_qa = st.columns([1.35, 4.65], vertical_alignment="center")
+    if c_back.button("📤 Upload / Saved Files", key="btn_back_upload", type="secondary", **_stretch(st.button)):
+        _clear_active_book()
+        ss.uploader_ver += 1
+        st.rerun()
+    if rep:
+        ret_pct = float(rep.get("retention_pct", 100.0))
+        gib_cnt = int(rep.get("gibberish_count", 0))
+        empty_chs = rep.get("empty_chapters") or []
+        qa_ok = (ret_pct >= 90.0) and (gib_cnt == 0) and (not empty_chs)
+        pill_cls = "status-pill-ready" if qa_ok else "status-pill-warn"
+        pill_txt = "QA PASS" if qa_ok else "QA CHECK"
+        topics_cnt = rep.get("topics", sum(1 for c in ss.structured.chapters for b in c.blocks if b.block_type == "h1"))
+        mcqs_cnt = rep.get("mcqs", sum(len(c.mcqs) for c in ss.structured.chapters))
+        c_qa.markdown(
+            f'<div class="qa-inline-bar">'
+            f'<div><span class="status-pill {pill_cls}">{pill_txt}</span> &nbsp;'
+            f'<b>Retention:</b> {ret_pct:.1f}% ({rep.get("output_words", 0):,}/{rep.get("raw_words", 0):,} words)</div>'
+            f'<div><b>{rep.get("chapters", 0)}</b> Ch · <b>{topics_cnt}</b> Topics · <b>{rep.get("tables", 0)}</b> Tbl · '
+            f'<b>{rep.get("figures", 0)}</b> Fig · <b>{mcqs_cnt}</b> MCQs · '
+            f'<b>Gibberish:</b> {gib_cnt} · <b>Empty Ch:</b> {len(empty_chs)}</div>'
+            f'</div>',
             unsafe_allow_html=True,
         )
-
-        sources: list[Path] = []
-        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-        for up in uploads or []:
-            dst = UPLOADS_DIR / Path(up.name).name
-            dst.write_bytes(up.getbuffer())
-            sources.append(dst)
-        by_name = {p.name: p for p in input_files}
-        sources.extend(by_name[n] for n in picked if n in by_name)
-        out["sources"] = sources
-        out["opts"] = {
-            "subject": subject.strip() or None,
-            "cover_style": cover_style,
-            "cover_img": cover_img,
-            "model": model_choice,
-            "use_ai": use_ai,
-        }
-    return out
 
 
 # ---------------------------------------------------------------------------
 # Generation
 # ---------------------------------------------------------------------------
 def _run_generate(sources: list[Path], opts: dict) -> None:
+    _clear_active_book()
     theme = _sel_theme()
     cover_override = None
     if opts["cover_img"] is not None and len(sources) == 1:
         UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
         cp = UPLOADS_DIR / f"cover_{Path(opts['cover_img'].name).name}"
-        cp.write_bytes(opts["cover_img"].getbuffer())
+        with cp.open("wb") as fh:
+            fh.write(opts["cover_img"].getbuffer())
         cover_override = str(cp)
 
     results: list[dict] = []
@@ -1302,7 +1600,7 @@ def _run_generate(sources: list[Path], opts: dict) -> None:
     for fi, path in enumerate(sources):
         label = f"[{fi + 1}/{len(sources)}] {path.name}"
         if sniff_format(path) == "unknown":
-            results.append({"name": path.name, "error": "Not a Word document (.docx / .doc)."})
+            results.append({"name": path.name, "error": "Unsupported or unrecognized file format (.docx, .doc, .pdf, .txt, .md, .rtf)."})
             continue
 
         def _cb(stage: str, frac: float, message: str, _fi=fi, _label=label) -> None:
@@ -1323,12 +1621,9 @@ def _run_generate(sources: list[Path], opts: dict) -> None:
             results.append({
                 "name": path.name, "stem": res.stem, "docx": str(res.docx_path),
                 "pdf": str(res.pdf_path) if res.pdf_path else None, "json": str(res.json_path),
+                "integrity": res.integrity_report,
             })
             last_ok = res
-        except MissingApiKeyError as exc:
-            status.update(label="Gemini API key missing", state="error")
-            st.error(f"{exc} Add GEMINI_API_KEY to your .env, paste it in the sidebar, or switch to Offline mode.")
-            return
         except Exception as exc:  # keep the batch going
             results.append({"name": path.name, "error": str(exc)})
 
@@ -1373,7 +1668,7 @@ def _handle_chat(prompt: str) -> None:
     with st.spinner("Copilot is editing your book…"):
         res = chat_agent.run_chat_edit(
             prompt, ss.structured, ss.chat[:-1], ss.page_map,
-            ui_target="auto", ui_page=page_for_scope, use_ai=(ss.engine_choice == ENGINE_AI),
+            ui_target="auto", ui_page=page_for_scope, use_ai=False,
         )
         reply = res.reply
         if res.changed:
@@ -1567,7 +1862,7 @@ def _render_edit_drawer() -> None:
         h1.markdown(f"**✏️ Edit page {page}**")
         h2.button("✕", key="edit_close", on_click=_toggle_edit, help="Close")
         if ss.page_map is None:
-            st.info("Page detection needs the PDF preview. Enable *Export Flip-Book PDF* in the sidebar.")
+            st.info("Page detection needs the PDF preview. Enable *Export Flip-Book PDF* under AI & export settings.")
             return
         info = ss.page_map.get(page)
         if info and info.kind == "toc":
@@ -1586,7 +1881,7 @@ def _render_edit_drawer() -> None:
             c2.color_picker("Colour", value=("#" + it["color"]) if it.get("color") else "#" + _sel_theme().secondary, key=col_key, label_visibility="collapsed")
         st.button("Apply Line Edit", type="primary", key=f"ed_apply_{page}_{it['id']}_{v}", on_click=_queue_line_edit,
                   args=(it, txt_key, use_key, col_key), **_stretch(st.button))
-        st.caption("Re-renders the book from the cached structure (no re-extraction, no Gemini). Refresh time depends on your PDF engine.")
+        st.caption("Re-renders the book from the cached structure (100% offline, no re-extraction). Refresh time depends on your PDF engine.")
 
 
 def _render_reader_tab() -> None:
@@ -1594,7 +1889,7 @@ def _render_reader_tab() -> None:
     with st.container(key="reader_wrap"):
         pdf_str = ss.pdf_path
         if not pdf_str or not Path(pdf_str).exists():
-            st.info("No PDF available. Enable **Export Flip-Book PDF** in the sidebar (AI & export settings), then apply any edit to render it.")
+            st.info("No PDF available. Enable **Export Flip-Book PDF** under AI & export settings, then apply any edit to render it.")
         else:
             sel = _sel_theme()
             try:
@@ -1615,7 +1910,7 @@ def _render_reader_tab() -> None:
                 html = build_viewer_html(_read_bytes(pdf_str, Path(pdf_str).stat().st_mtime), ss.current_page, ss.view_mode,
                                          sel.primary_css, sel.secondary_css)
                 if hasattr(st, "iframe"):
-                    st.iframe(html, height=VIEWER_HEIGHT)
+                    st.iframe(html, height=VIEWER_HEIGHT, alt="Flip-Book PDF reader preview")
                 else:
                     import streamlit.components.v1 as components
                     components.html(html, height=VIEWER_HEIGHT, scrolling=False)
@@ -1651,7 +1946,7 @@ def _qe_cover(doc: StructuredDocument) -> None:
     )
     cov = st.file_uploader("Replace cover image (optional)", type=["png", "jpg", "jpeg"], key=f"qe_cov_{v}")
     if doc.cover_image_path and Path(doc.cover_image_path).exists():
-        st.image(doc.cover_image_path, caption="Current cover image", width=220)
+        st.image(doc.cover_image_path, caption="Current cover image", width=220, alt="Current book cover artwork")
     if st.button("💾 Save cover settings", key=f"qe_cover_save_{v}"):
         _push_history()
         doc.subject_title = subj.strip() or doc.subject_title
@@ -1719,9 +2014,7 @@ def _qe_block_editor(doc: StructuredDocument, ci: int) -> None:
         nv["items"] = [x.strip() for x in st.text_area("Items (one per line)", value="\n".join(blk.items), height=150, key=f"qe_it_{k}").splitlines() if x.strip()]
     elif blk.block_type == "image":
         if blk.image_path and Path(blk.image_path).exists():
-            st.image(blk.image_path, width=320)
-        if blk.is_low_res or blk.is_placeholder_diagram:
-            st.warning("Low-resolution / placeholder figure — it renders as a dashed placeholder box. Swap in a high-res image below.")
+            st.image(blk.image_path, width=320, alt=blk.caption or "Extracted chapter diagram")
         nv["caption"] = st.text_input("Caption (figure number is added automatically)", value=blk.caption or "", key=f"qe_ca_{k}")
         nv["swap"] = st.file_uploader("Swap image (PNG / JPG)", type=["png", "jpg", "jpeg"], key=f"qe_sw_{k}")
     elif blk.block_type == "table":
@@ -1730,7 +2023,7 @@ def _qe_block_editor(doc: StructuredDocument, ci: int) -> None:
         ncols = max(len(r) for r in rows)
         df = pd.DataFrame([r + [""] * (ncols - len(r)) for r in rows], columns=[f"Col {i + 1}" for i in range(ncols)])
         st.caption("Row 1 is rendered as the header row.")
-        nv["df"] = st.data_editor(df, num_rows="dynamic", key=f"qe_df_{k}")
+        nv["df"] = st.data_editor(df, num_rows="dynamic", key=f"qe_df_{k}", alt=blk.caption or "Editable chapter table")
     else:
         st.info("This block type has no editable fields.")
 
@@ -1819,15 +2112,19 @@ def _render_outline() -> None:
     structured: StructuredDocument = ss.structured
     c1, c2, c3, c4 = st.columns(4)
     total_h1 = sum(1 for ch in structured.chapters for b in ch.blocks if b.block_type == "h1")
+    total_tables = sum(1 for ch in structured.chapters for b in ch.blocks if b.block_type == "table")
     total_imgs = sum(1 for ch in structured.chapters for b in ch.blocks if b.block_type == "image")
-    low_res = sum(1 for ch in structured.chapters for b in ch.blocks if b.block_type == "image" and b.is_low_res)
+    rep = ss.integrity_report or structured.integrity_report
+    ret_display = f"{rep['retention_pct']:.1f}%" if rep else "100.0%"
     for col, label, value in (
-        (c1, "Chapters", len(structured.chapters)),
-        (c2, "1.1 Sections", total_h1),
-        (c3, "Figures (low-res)", f"{total_imgs} ({low_res})"),
-        (c4, "Structuring engine", structured.model_name or "—"),
+        (c1, "Chapters / Sections", f"{len(structured.chapters)} / {total_h1}"),
+        (c2, "Tables / Figures", f"{total_tables} / {total_imgs}"),
+        (c3, "Word Retention", ret_display),
+        (c4, "Structuring Engine", structured.model_name or "aisect-offline-hybrid"),
     ):
         col.markdown(f'<div class="stat-card"><div class="stat-label">{label}</div><div class="stat-value">{value}</div></div>', unsafe_allow_html=True)
+    if rep:
+        st.caption(rep.get("summary_line", ""))
 
     for ch in structured.chapters:
         with st.expander(f"Chapter {ch.chapter_number}: {ch.chapter_title}", expanded=(ch.chapter_number == 1)):
@@ -1856,7 +2153,7 @@ def _render_outline() -> None:
                 st.error(f"{r['name']}: {r['error']}")
             else:
                 st.success(f"{r['name']} → {Path(r['docx']).name}" + (f", {Path(r['pdf']).name}" if r.get("pdf") else ""))
-        st.caption("Every batch output is saved in /output. Use *Resume a saved book* in the sidebar to open any of them.")
+        st.caption("Every batch output is saved in /output. Use *Upload / Saved Files* above to open any of them.")
 
 
 # ---------------------------------------------------------------------------
@@ -1879,8 +2176,7 @@ def _render_copilot() -> None:
             page = int(ss.current_page)
             info = ss.page_map.get(page) if ss.page_map else None
             where = "front cover" if page == 1 else (f"Chapter {info.chapter_number}" if info and info.chapter_number else "front matter")
-            engine = "Gemini" if (ss.engine_choice == ENGINE_AI and _get_api_key()) else "offline rules"
-            st.caption(f"Viewing **page {page}** ({where}) · engine: {engine}. Mention a page, chapter or the cover to override.")
+            st.caption(f"Viewing **page {page}** ({where}) · engine: offline rules. Mention a page, chapter or the cover to override.")
 
             box = st.container(height=300, border=True)
             with box:
@@ -1888,8 +2184,7 @@ def _render_copilot() -> None:
                     st.caption("Try:")
                     for i, ex in enumerate(CHAT_EXAMPLES):
                         st.button(ex, key=f"chip_{i}", on_click=_queue, args=({"type": "chat", "prompt": ex},), **_stretch(st.button))
-                    if engine == "offline rules":
-                        st.warning("Offline mode: only heading colours and cover redesigns. Add a Gemini key for full edits.")
+                    st.caption("100% offline Copilot: colours, cover redesigns, callouts, bullet formatting, summary shortening & renames.")
                 for m in ss.chat:
                     with st.chat_message(m["role"]):
                         st.markdown(m["content"])
@@ -1920,15 +2215,6 @@ def main() -> None:
     st.markdown(_STATIC_CSS, unsafe_allow_html=True)
     st.markdown(_dynamic_css(), unsafe_allow_html=True)
     _render_header()
-    side = _render_sidebar()
-
-    if side["open_project"] is not None:
-        with st.spinner("Opening saved book…"):
-            _open_project(side["open_project"])
-        st.rerun()
-
-    if side["generate"] and side["sources"]:
-        _run_generate(side["sources"], side["opts"])
 
     if ss.pending_action and ss.pending_action.get("type") == "undo":
         ss.pending_action = None
@@ -1938,46 +2224,37 @@ def main() -> None:
     _process_pending()
 
     if ss.structured is None:
-        st.markdown(
-            '<div class="welcome-grid">'
-            '<div class="kpi-card kpi-orange">'
-            '<div><div class="kpi-top"><span class="kpi-tag">Ingestion</span><span class="kpi-icon kpi-icon-orange">📄</span></div>'
-            '<div class="kpi-title" style="margin-top:.45rem;">DOCX &amp; Legacy .DOC</div>'
-            '<div class="kpi-sub">Automatic extraction preserving paragraphs, tables &amp; figures.</div></div>'
-            '<div class="kpi-bar"><span></span></div>'
-            "</div>"
-            '<div class="kpi-card kpi-blue">'
-            '<div><div class="kpi-top"><span class="kpi-tag">AI Enrichment</span><span class="kpi-icon kpi-icon-blue">✨</span></div>'
-            '<div class="kpi-title" style="margin-top:.45rem;">Gemini Structuring</div>'
-            '<div class="kpi-sub">Chapter-by-chapter headings, objectives, summaries &amp; MCQs.</div></div>'
-            '<div class="kpi-bar"><span></span></div>'
-            "</div>"
-            '<div class="kpi-card kpi-orange">'
-            '<div><div class="kpi-top"><span class="kpi-tag">Theme Studio</span><span class="kpi-icon kpi-icon-orange">🎨</span></div>'
-            '<div class="kpi-title" style="margin-top:.45rem;">Live Palette Recolor</div>'
-            '<div class="kpi-sub">Instant preview switching &amp; inline page-by-page editing.</div></div>'
-            '<div class="kpi-bar"><span></span></div>'
-            "</div>"
-            '<div class="kpi-card kpi-blue">'
-            '<div><div class="kpi-top"><span class="kpi-tag">Export Standard</span><span class="kpi-icon kpi-icon-blue">📘</span></div>'
-            '<div class="kpi-title" style="margin-top:.45rem;">A4 Print Flip-Book</div>'
-            '<div class="kpi-sub">Synchronized DOCX &amp; high-fidelity PDF outputs in /output.</div></div>'
-            '<div class="kpi-bar"><span></span></div>'
-            "</div>"
-            "</div>"
-            '<div class="empty-state">'
-            "<h3>Welcome to the AISECT Learn Flip-Book Studio</h3>"
-            "<p>Drag &amp; drop a manuscript (<b>.docx</b> or legacy <b>.doc</b>) in the left sidebar, or select queued files from <code>/input</code>, "
-            "then click <b>Generate Flip-Book</b>.<br>You can also reopen any saved book directly without re-running Gemini.</p>"
-            '<div class="empty-steps">'
-            '<span class="empty-step"><b>1.</b> Upload / Select Manuscript</span>'
-            '<span class="empty-step"><b>2.</b> Generate A4 Flip-Book</span>'
-            '<span class="empty-step"><b>3.</b> Live Recolor, Edit &amp; Download</span>'
-            "</div>"
-            "</div>",
-            unsafe_allow_html=True,
-        )
+        ws = _render_upload_workspace()
+        if ws["open_project"] is not None:
+            with st.spinner("Opening saved book…"):
+                _open_project(ws["open_project"])
+            st.rerun()
+        if ws["generate"] and ws["sources"]:
+            _run_generate(ws["sources"], ws["opts"])
     else:
+        _render_active_book_topbar()
+        rep = ss.integrity_report or ss.structured.integrity_report
+        if rep:
+            ret_pct = float(rep.get("retention_pct", 100.0))
+            gib_cnt = int(rep.get("gibberish_count", 0))
+            empty_chs = rep.get("empty_chapters") or []
+            if ret_pct < 90.0:
+                st.warning(
+                    f"Word retention is below 90% ({ret_pct:.1f}%): {rep.get('summary_line', '')}. "
+                    "Inspect the Outline tab to verify extracted chapters.",
+                    title="Word retention check",
+                )
+            if empty_chs:
+                st.warning(
+                    f"Short or empty chapter(s) detected (<20 words or 0 body blocks): Chapters {empty_chs}.",
+                    title="Empty chapter check",
+                )
+            if gib_cnt > 0:
+                samples = ", ".join(rep.get("gibberish_samples") or [])
+                st.warning(
+                    f"Gibberish check flagged {gib_cnt} suspicious token(s)" + (f" (e.g. {samples})" if samples else "") + ".",
+                    title="Gibberish token check",
+                )
         tab_read, tab_edit, tab_outline = st.tabs(["📖 Flip-Book Reader", "✏️ Quick-Edit", "🗂 Outline & Downloads"])
         with tab_read:
             _render_reader_tab()

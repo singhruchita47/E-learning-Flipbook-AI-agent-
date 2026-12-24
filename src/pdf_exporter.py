@@ -13,6 +13,44 @@ from pathlib import Path
 from typing import Tuple
 
 
+def _strip_blank_pdf_pages(pdf_path: Path) -> int:
+    """Remove any completely blank or header/footer-only pages from an exported PDF."""
+    try:
+        import pymupdf  # type: ignore
+    except Exception:
+        return 0
+    try:
+        doc = pymupdf.open(str(pdf_path))
+        blank_indices: list[int] = []
+        for idx in range(doc.page_count):
+            if idx == 0:
+                continue  # Never drop the front cover
+            page = doc[idx]
+            pw, ph = page.rect.width, page.rect.height
+            body_rect = pymupdf.Rect(0, ph * 0.10, pw, ph * 0.90)
+            body_txt = (page.get_text("text", clip=body_rect) or "").strip()
+            if len(body_txt) >= 5:
+                continue
+            body_imgs = [
+                ii
+                for ii in page.get_image_info(xrefs=False)
+                if (pymupdf.Rect(ii["bbox"]) & body_rect).get_area() > 400
+            ]
+            if not body_imgs:
+                blank_indices.append(idx)
+        if not blank_indices or len(blank_indices) >= doc.page_count:
+            doc.close()
+            return 0
+        doc.delete_pages(blank_indices)
+        tmp_path = pdf_path.with_suffix(".clean.pdf")
+        doc.save(str(tmp_path), garbage=3, deflate=True)
+        doc.close()
+        shutil.move(str(tmp_path), str(pdf_path))
+        return len(blank_indices)
+    except Exception:
+        return 0
+
+
 def export_docx_to_pdf(
     docx_path: str | Path,
     pdf_path: str | Path | None = None,
@@ -46,6 +84,7 @@ def export_docx_to_pdf(
 
             convert(str(src), str(dst))
             if dst.exists() and dst.stat().st_size > 0:
+                _strip_blank_pdf_pages(dst)
                 return dst, "docx2pdf (MS Word)"
         except Exception as exc:
             errors.append(f"docx2pdf failed: {exc}")
@@ -84,6 +123,7 @@ def export_docx_to_pdf(
             finally:
                 doc.Close(False)
             if dst.exists() and dst.stat().st_size > 0:
+                _strip_blank_pdf_pages(dst)
                 return dst, "win32com (MS Word)"
         except Exception as exc:
             errors.append(f"win32com Word fallback failed: {exc}")
@@ -125,6 +165,7 @@ def export_docx_to_pdf(
                     if dst.exists():
                         dst.unlink()
                     generated.rename(dst)
+                _strip_blank_pdf_pages(dst)
                 return dst, "LibreOffice (soffice --headless)"
         except Exception as exc:
             errors.append(f"LibreOffice fallback failed: {exc}")

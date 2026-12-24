@@ -14,9 +14,6 @@ from docx.shared import Cm, Pt, RGBColor
 
 from src.ai_structurer import (
     MCQItem,
-    _AIBlockClassification,
-    _AIChapterPlan,
-    _merge_ai_plan_with_raw,
     heuristic_structure_chapter,
     structure_document,
 )
@@ -76,7 +73,7 @@ class TestExtractionAndStructuring(unittest.TestCase):
         self.assertEqual(len(table_blocks), 1)
         self.assertEqual(len(table_blocks[0].table_data), 6)
 
-    def test_ai_merge_preserves_verbatim_body_and_handles_missing_ids(self):
+    def test_offline_structuring_preserves_verbatim_body_and_blocks(self):
         chunk = ChapterRawChunk(
             chapter_number=1,
             chapter_title="Test Chapter",
@@ -90,7 +87,7 @@ class TestExtractionAndStructuring(unittest.TestCase):
                 RawBlock(
                     block_id=12,
                     type="paragraph",
-                    text="A second paragraph omitted from LLM classifications should still be preserved.",
+                    text="A second paragraph should also be preserved verbatim.",
                 ),
                 RawBlock(
                     block_id=13,
@@ -102,68 +99,23 @@ class TestExtractionAndStructuring(unittest.TestCase):
                 ),
             ],
         )
-        # Simulate LLM accidentally summarizing block 11 and omitting block 12
-        fake_plan = _AIChapterPlan(
-            chapter_title="Test Chapter",
-            classifications=[
-                _AIBlockClassification(source_block_id=10, role="h1", cleaned_text="Introduction"),
-                _AIBlockClassification(source_block_id=11, role="body", cleaned_text="Short summary."),
-                _AIBlockClassification(source_block_id=13, role="image", caption="Low Res Diagram"),
-            ],
-            learning_objectives=["Obj 1", "Obj 2", "Obj 3", "Obj 4"],
-            objectives_generated_by_ai=True,
-            summary_paragraphs=["Summary text."],
-            summary_generated_by_ai=True,
-            review_questions=["Q1?", "Q2?", "Q3?", "Q4?", "Q5?"],
-            mcqs=[
-                MCQItem(question="Sample?", options=["a) 1", "b) 2", "c) 3", "d) 4"], answer="a) 1")
-            ],
-            questions_generated_by_ai=True,
-        )
-        chap = _merge_ai_plan_with_raw(chunk, fake_plan)
+        chap = heuristic_structure_chapter(chunk)
         bodies = [b.text for b in chap.blocks if b.block_type == "body"]
         self.assertEqual(len(bodies), 2)
         self.assertIn("detailed legal doctrine that must never be summarized", bodies[0])
-        self.assertIn("omitted from LLM classifications", bodies[1])
+        self.assertIn("second paragraph should also be preserved", bodies[1])
         imgs = [b for b in chap.blocks if b.block_type == "image"]
         self.assertTrue(imgs[0].is_low_res)
-        self.assertEqual(imgs[0].caption, "Figure 1.1: Low Res Diagram")
+        self.assertEqual(imgs[0].caption, "Figure 1.1")
 
-    def test_gemini_client_call_mocked(self):
+    def test_structure_document_runs_offline_without_api_key(self):
         raw = extract_docx(self.SAMPLE_DOCX)
         raw.chapters = raw.chapters[:1]
-        chunk = raw.chapters[0]
-
-        sample_plan = _AIChapterPlan(
-            chapter_title=chunk.chapter_title,
-            classifications=[
-                _AIBlockClassification(
-                    source_block_id=b.block_id,
-                    role="image" if b.type == "image" else ("table" if b.type == "table" else "body"),
-                )
-                for b in chunk.blocks
-            ],
-            learning_objectives=["Obj A", "Obj B", "Obj C", "Obj D"],
-            objectives_generated_by_ai=False,
-            summary_paragraphs=["Chapter summary."],
-            summary_generated_by_ai=False,
-            review_questions=["Q1", "Q2", "Q3", "Q4", "Q5"],
-            mcqs=[MCQItem(question="M1", options=["a) A", "b) B", "c) C", "d) D"], answer="a) A")],
-            questions_generated_by_ai=False,
-        )
-
-        mock_resp = MagicMock()
-        mock_resp.parsed = sample_plan
-        mock_client = MagicMock()
-        mock_client.models.generate_content.return_value = mock_resp
-
-        with patch.dict("os.environ", {"GEMINI_API_KEY": "test-valid-key"}), patch(
-            "google.genai.Client", return_value=mock_client
-        ):
+        with patch.dict("os.environ", {}, clear=True):
             structured = structure_document(raw, use_ai=True)
-            self.assertTrue(structured.used_ai)
+            self.assertFalse(structured.used_ai)
             self.assertEqual(len(structured.chapters), 1)
-            mock_client.models.generate_content.assert_called_once()
+            self.assertTrue(structured.model_name.startswith("aisect-offline"))
 
 
 class TestFormattedDocxCompliance(unittest.TestCase):
@@ -216,11 +168,11 @@ class TestFormattedDocxCompliance(unittest.TestCase):
         self.assertEqual(cover_runs[0].font.color.rgb, BRAND_WHITE)
         self.assertTrue(cover_runs[0].font.bold)
 
-        # Placeholder guard check for <300px images
+        # Verify zero placeholder text and presence of completion banners
         all_table_text = "\n".join(
             cell.text for tbl in doc.tables for row in tbl.rows for cell in row.cells
         )
-        self.assertIn("[VISUAL DIAGRAM PLACEHOLDER:", all_table_text)
+        self.assertNotIn("[VISUAL DIAGRAM PLACEHOLDER:", all_table_text)
         self.assertIn("Hurray! You Have Finished Chapter 1:", all_table_text)
         self.assertIn("Hurray! You Have Finished Chapter 5:", all_table_text)
 

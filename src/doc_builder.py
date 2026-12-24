@@ -581,14 +581,14 @@ def _generate_cover_backdrop_png(
         try:
             with Image.open(cover_image_path) as raw_cov:
                 cov = raw_cov.convert("RGBA")
-                max_fw, max_fh = 960, 560
+                max_fw, max_fh = 940, 490
                 cw, ch = cov.size
                 scale = min(max_fw / max(cw, 1), max_fh / max(ch, 1))
                 fit_w = max(1, int(cw * scale))
                 fit_h = max(1, int(ch * scale))
                 resized = cov.resize((fit_w, fit_h), Image.Resampling.LANCZOS)
 
-                cx, cy = w // 2, 720
+                cx, cy = w // 2, 675
                 pad = 16
                 x0 = cx - fit_w // 2
                 y0 = cy - fit_h // 2
@@ -641,7 +641,9 @@ def _generate_chapter_cover_png(
     draw.ellipse([w - 380, -120, w + 160, 420], fill=soft_orange)
     draw.polygon([(1180, 120), (1440, 260), (1440, 540), (1180, 680), (920, 540), (920, 260)], fill=soft_blue)
 
-    # Top-left AISECT Learn logo pill
+    # Top-left AISECT Learn logo pill (official high-res asset)
+    from PIL import ImageFont
+
     if LOGO_PATH.exists():
         try:
             with Image.open(LOGO_PATH) as logo_im:
@@ -654,8 +656,6 @@ def _generate_chapter_cover_png(
             pass
 
     # Upper-left bold stylized Chapter Numeral ("01", "02", ...) in Brand Blue
-    from PIL import ImageFont
-
     num_str = f"{chapter_number}"
     font_loaded = None
     for fpath in (
@@ -798,6 +798,9 @@ def _configure_headers_and_footers(doc: Document, subject_title: str) -> None:
         _set_cell_margins(cell, top=30, bottom=30, left=0, right=0)
         _set_cell_borders(
             cell,
+            top=("single", 4, HEX_ORANGE),
+            left=("single", 4, HEX_ORANGE),
+            right=("single", 4, HEX_ORANGE),
             bottom=("single", HEADER_BLUE_BORDER_EIGHTHS, HEX_BLUE),
         )
 
@@ -806,10 +809,11 @@ def _configure_headers_and_footers(doc: Document, subject_title: str) -> None:
     lp.paragraph_format.left_indent = Cm(0.6)
     lp.paragraph_format.space_before = Pt(0)
     lp.paragraph_format.space_after = Pt(0)
-    if LOGO_PATH.exists():
-        lp.add_run().add_picture(str(LOGO_PATH), height=Cm(HEADER_LOGO_HEIGHT_CM))
+    header_logo = LOGO_PATH if LOGO_PATH.exists() else (_cfg.ASSETS_DIR / "aisect_learn_logo_clean.png")
+    if header_logo.exists():
+        lp.add_run().add_picture(str(header_logo), height=Cm(HEADER_LOGO_HEIGHT_CM))
     else:
-        lr = lp.add_run("AISECT LEARN")
+        lr = lp.add_run("AISECT Learn")
         lr.font.name = HEADER_TITLE_FONT
         lr.font.size = Pt(12)
         lr.font.bold = True
@@ -848,14 +852,20 @@ def _configure_headers_and_footers(doc: Document, subject_title: str) -> None:
         cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
         _set_cell_shading(cell, HEX_ORANGE)
         _set_cell_margins(cell, top=30, bottom=30, left=0, right=0)
-        _set_cell_borders(cell)
+        _set_cell_borders(
+            cell,
+            top=("single", 4, HEX_ORANGE),
+            bottom=("single", 4, HEX_ORANGE),
+            left=("single", 4, HEX_ORANGE),
+            right=("single", 4, HEX_ORANGE),
+        )
 
     flp = fl_cell.paragraphs[0]
     flp.alignment = WD_ALIGN_PARAGRAPH.LEFT
     flp.paragraph_format.left_indent = Cm(0.6)
     flp.paragraph_format.space_before = Pt(0)
     flp.paragraph_format.space_after = Pt(0)
-    flr = flp.add_run(f"AISECT Learn  |  {apply_casing(subject_title, 'title')}  |  Self-Learning Course Material")
+    flr = flp.add_run(f"AISECT Learn  |  Better Education, Better Careers  |  {apply_casing(subject_title, 'title')}")
     flr.font.name = FOOTER_TEXT_FONT
     flr.font.size = Pt(FOOTER_TEXT_SIZE_PT)
     flr.font.color.rgb = BRAND_WHITE
@@ -885,7 +895,7 @@ def _build_cover_page(
 ) -> None:
     bg_png = _generate_cover_backdrop_png(cover_image_path, work_dir, cover_style)
 
-    # Top bar with AISECT logo + background anchored behind text
+    # Top bar with official AISECT Learn logo + full-page cover backdrop anchored behind text
     p_top = doc.add_paragraph()
     p_top.alignment = WD_ALIGN_PARAGRAPH.LEFT
     p_top.paragraph_format.space_before = Pt(0)
@@ -894,44 +904,67 @@ def _build_cover_page(
     if LOGO_PATH.exists():
         p_top.add_run().add_picture(str(LOGO_PATH), height=Cm(1.45))
     else:
-        r_brand = p_top.add_run("AISECT LEARN")
+        r_brand = p_top.add_run("AISECT Learn")
         r_brand.font.name = "Times New Roman"
-        r_brand.font.size = Pt(18)
+        r_brand.font.size = Pt(20)
         r_brand.font.bold = True
-        r_brand.font.color.rgb = BRAND_BLUE if cover_style == "modern" else BRAND_WHITE
+        r_brand.font.color.rgb = BRAND_BLUE if cover_style in ("modern", "premium") else BRAND_WHITE
 
-    # Spacer down to hero block (leaves space for optional circular cover photo)
-    spacer_pts = 330 if (cover_image_path and Path(cover_image_path).exists()) else 250
+    # Spacer pushing the entire hero text block safely downward into the solid orange lower section
+    # (>= 45px clear padding below the blue/white curve for short & long titles, with or without cover photo)
+    title_len = len((subject_title or "").strip())
+    if title_len > 65:
+        spacer_pts = 300
+    elif title_len > 42:
+        spacer_pts = 312
+    else:
+        spacer_pts = 328
     p_spacer = doc.add_paragraph()
     p_spacer.paragraph_format.space_before = Pt(spacer_pts)
     p_spacer.paragraph_format.space_after = Pt(0)
     p_spacer.paragraph_format.line_spacing = Pt(1)
 
-    # Hero Subject Title in exact spec: Times New Roman, Bold, UPPERCASE, 36pt, White, Center
+    # Hero Subject Title: Times New Roman, Bold, UPPERCASE, White, Center (steps down gently for ultra-long titles)
     p_label = doc.add_paragraph()
     p_label.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p_label.paragraph_format.space_before = Pt(0)
-    p_label.paragraph_format.space_after = Pt(8)
+    p_label.paragraph_format.space_after = Pt(6)
     r_lbl = p_label.add_run("PARTICIPANT'S COURSE GUIDE")
     r_lbl.font.name = "Times New Roman"
     r_lbl.font.size = Pt(14)
     r_lbl.font.bold = True
     r_lbl.font.color.rgb = BRAND_WHITE
 
-    _add_styled_paragraph(doc, subject_title, "cover_title")
+    # Subtle centered white accent divider line
+    p_div = doc.add_paragraph()
+    p_div.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_div.paragraph_format.space_before = Pt(0)
+    p_div.paragraph_format.space_after = Pt(10)
+    p_div.paragraph_format.line_spacing = Pt(10)
+    r_div = p_div.add_run("───────────────")
+    r_div.font.name = "Times New Roman"
+    r_div.font.size = Pt(11)
+    r_div.font.bold = True
+    r_div.font.color.rgb = BRAND_WHITE
 
-    # Bottom subtitle
+    p_title = _add_styled_paragraph(doc, subject_title, "cover_title")
+    if title_len > 70:
+        for run in p_title.runs:
+            run.font.size = Pt(28)
+    elif title_len > 48:
+        for run in p_title.runs:
+            run.font.size = Pt(32)
+
+    # Bottom subtitle safely inside solid orange area above bottom blue bar (no trailing blank page break)
     p_sub = doc.add_paragraph()
     p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_sub.paragraph_format.space_before = Pt(60)
+    p_sub.paragraph_format.space_before = Pt(24 if title_len > 48 else 32)
     p_sub.paragraph_format.space_after = Pt(0)
     r_sub = p_sub.add_run("Self-Learning Course Material | Flip-Book Edition")
     r_sub.font.name = "Times New Roman"
     r_sub.font.size = Pt(16)
     r_sub.font.bold = True
     r_sub.font.color.rgb = BRAND_WHITE
-
-    doc.add_page_break()
 
 
 def _build_toc_page(
@@ -942,8 +975,10 @@ def _build_toc_page(
     toc_bg = _generate_toc_backdrop_png(work_dir)
     total_h1 = sum(1 for ch in structured.chapters for b in ch.blocks if b.block_type == "h1")
 
-    # Subtle geometric backdrop placed strictly between running header and footer
+    # Subtle geometric backdrop placed strictly between running header and footer.
+    # Start TOC via page_break_before instead of a trailing cover break to eliminate blank overflow pages.
     p_hdr = _add_styled_paragraph(doc, "TABLE OF CONTENTS", "toc_heading")
+    p_hdr.paragraph_format.page_break_before = True
     p_hdr.paragraph_format.space_before = Pt(2)
     p_hdr.paragraph_format.space_after = Pt(4)
     _insert_behind_page_image(
@@ -1110,8 +1145,6 @@ def _build_toc_page(
             hr1.font.size = Pt(11.5)
             hr1.font.color.rgb = BRAND_BLACK
 
-    doc.add_page_break()
-
 
 def _build_chapter_separator_page(
     doc: Document,
@@ -1123,8 +1156,9 @@ def _build_chapter_separator_page(
     """Designer geometric Chapter Cover page matching the Front Cover & Reference Guide."""
     chap_bg = _generate_chapter_cover_png(chapter_number, preview_image_path, work_dir)
 
-    # Top minimal paragraph anchors the full-page Chapter Cover backdrop behind text
+    # Top minimal paragraph with page_break_before (avoids blank overflow pages after full tables!)
     p_bg = doc.add_paragraph()
+    p_bg.paragraph_format.page_break_before = True
     p_bg.paragraph_format.space_before = Pt(0)
     p_bg.paragraph_format.space_after = Pt(0)
     p_bg.paragraph_format.line_spacing = Pt(1)
@@ -1132,7 +1166,7 @@ def _build_chapter_separator_page(
 
     # Push editable chapter title block cleanly into the curved Brand Orange lower half
     p_push = doc.add_paragraph()
-    p_push.paragraph_format.space_before = Pt(295)
+    p_push.paragraph_format.space_before = Pt(285)
     p_push.paragraph_format.space_after = Pt(0)
     p_push.paragraph_format.line_spacing = Pt(1)
 
@@ -1143,7 +1177,7 @@ def _build_chapter_separator_page(
     _set_table_cell_margins_zero(sep_tbl)
     _set_table_grid_and_bleed(sep_tbl, [CONTENT_WIDTH_DXA])
     sep_row = sep_tbl.rows[0]
-    _set_row_height(sep_row, round(12.2 * CM_TO_DXA), exact=False)
+    _set_row_height(sep_row, round(10.4 * CM_TO_DXA), exact=False)
     _enable_row_cant_split(sep_row)
 
     cell = sep_row.cells[0]
@@ -1165,15 +1199,8 @@ def _build_chapter_separator_page(
     p_title.paragraph_format.space_after = Pt(0)
     r_title = p_title.add_run(apply_casing(chapter_title, "upper"))
     _apply_run_spec(r_title, spec)
-
-    # Immediate page break so content begins cleanly on the next page
-    p_brk = doc.add_paragraph()
-    p_brk.paragraph_format.space_before = Pt(0)
-    p_brk.paragraph_format.space_after = Pt(0)
-    p_brk.paragraph_format.line_spacing = Pt(1)
-    r_brk = p_brk.add_run()
-    r_brk.font.size = Pt(1)
-    r_brk._r.append(parse_xml(f'<w:br {nsdecls("w")} w:type="page"/>'))
+    if len(chapter_title or "") > 55:
+        r_title.font.size = Pt(28)
 
 
 # ---------------------------------------------------------------------------
@@ -1181,7 +1208,7 @@ def _build_chapter_separator_page(
 # ---------------------------------------------------------------------------
 def _build_learning_objectives_box(doc: Document, chapter: StructuredChapter) -> None:
     """Render the Chapter Title Header + Learning Objectives styled callout box."""
-    # Compact Brand Orange chapter banner at top of first content page (matching Reference Guide p.7)
+    # Start chapter body cleanly on a new page after the chapter separator (zero redundant breaks / blank pages)
     banner_tbl = doc.add_table(rows=1, cols=1)
     banner_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     _set_table_grid_and_bleed(banner_tbl, [CONTENT_WIDTH_DXA])
@@ -1193,6 +1220,7 @@ def _build_learning_objectives_box(doc: Document, chapter: StructuredChapter) ->
     _set_cell_borders(b_cell, bottom=("single", 18, HEX_BLUE))
     bp = b_cell.paragraphs[0]
     bp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    bp.paragraph_format.page_break_before = True
     bp.paragraph_format.space_before = Pt(0)
     bp.paragraph_format.space_after = Pt(0)
     bp.paragraph_format.keep_with_next = True
@@ -1205,6 +1233,9 @@ def _build_learning_objectives_box(doc: Document, chapter: StructuredChapter) ->
     p_gap = doc.add_paragraph()
     p_gap.paragraph_format.space_before = Pt(0)
     p_gap.paragraph_format.space_after = Pt(6)
+
+    if not chapter.learning_objectives:
+        return
 
     # Learning Objectives Callout Box
     obj_tbl = doc.add_table(rows=1, cols=1)
@@ -1287,53 +1318,28 @@ def _add_list_paragraph(doc: Document, text: str, is_numbered: bool, list_index:
 
 
 def _add_image_or_placeholder(doc: Document, blk: ContentBlock) -> None:
+    """Embed valid extracted figures cleanly; skip tiny icons (<120x60px) or missing files (never emit placeholder text)."""
     caption_text = blk.caption or "Figure: Illustration"
     img_path = Path(blk.image_path) if blk.image_path else None
-    is_low_res = blk.is_low_res or (
-        blk.image_width_px is not None and blk.image_width_px < IMAGE_MIN_RES_WIDTH_PX
-    )
-    needs_placeholder = (
-        is_low_res
-        or blk.is_placeholder_diagram
-        or img_path is None
-        or not img_path.exists()
-    )
-
-    if needs_placeholder:
-        tbl = doc.add_table(rows=1, cols=1)
-        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-        _set_table_grid_and_bleed(tbl, [CONTENT_WIDTH_DXA])
-        _enable_row_cant_split(tbl.rows[0])
-        cell = tbl.rows[0].cells[0]
-        cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
-        _set_cell_shading(cell, HEX_SOFT_ORANGE)
-        _set_cell_margins(cell, top=220, bottom=220, left=200, right=200)
-        _set_cell_borders(
-            cell,
-            top=("dashed", 12, HEX_ORANGE),
-            bottom=("dashed", 12, HEX_ORANGE),
-            left=("dashed", 12, HEX_ORANGE),
-            right=("dashed", 12, HEX_ORANGE),
-        )
-        p = cell.paragraphs[0]
-        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        p.paragraph_format.space_before = Pt(0)
-        p.paragraph_format.space_after = Pt(0)
-        p.paragraph_format.keep_with_next = True
-        r = p.add_run(f"[VISUAL DIAGRAM PLACEHOLDER: {caption_text} — Replace with High-Res Graphic]")
-        r.font.name = "Times New Roman"
-        r.font.size = Pt(14)
-        r.font.bold = True
-        r.font.italic = True
-        r.font.color.rgb = BRAND_ORANGE
-        _add_styled_paragraph(doc, caption_text, "caption", override_text=caption_text)
+    if img_path is None or not img_path.exists():
         return
 
-    # Valid high-res image: scale compactly (<= 10.0 cm width and <= 8.0 cm height) preserving aspect ratio
-    with Image.open(img_path) as im:
-        w_px, h_px = im.size
+    try:
+        with Image.open(img_path) as im:
+            w_px, h_px = im.size
+    except Exception:
+        return
+
+    # Skip tiny icons / decorative slivers (< 120x60px) cleanly instead of emitting placeholder boxes
+    if w_px < 120 or h_px < 60:
+        return
+
     dpi_cm_w = (w_px / 96.0) * 2.54
-    target_w_cm = min(IMAGE_MAX_WIDTH_CM, max(6.5, dpi_cm_w))
+    # Keep compact diagrams sharp (do not over-stretch small figures), cap large ones at IMAGE_MAX_WIDTH_CM x IMAGE_MAX_HEIGHT_CM
+    if w_px < IMAGE_MIN_RES_WIDTH_PX:
+        target_w_cm = min(IMAGE_MAX_WIDTH_CM, max(3.5, dpi_cm_w))
+    else:
+        target_w_cm = min(IMAGE_MAX_WIDTH_CM, max(6.5, dpi_cm_w))
     aspect = h_px / max(w_px, 1)
     if target_w_cm * aspect > IMAGE_MAX_HEIGHT_CM:
         target_w_cm = IMAGE_MAX_HEIGHT_CM / max(aspect, 0.1)
@@ -1398,6 +1404,8 @@ def _add_styled_table(doc: Document, blk: ContentBlock) -> None:
             p.paragraph_format.space_before = Pt(2)
             p.paragraph_format.space_after = Pt(2)
             p.paragraph_format.line_spacing = 1.05
+            if is_header:
+                p.paragraph_format.keep_with_next = True
             run = p.add_run(txt.strip())
             _apply_run_spec(run, hdr_spec if is_header else body_spec)
 
@@ -1763,8 +1771,15 @@ def _build_formatted_docx_impl(
     _build_toc_page(doc, structured, work_dir)
 
     for ch_idx, chapter in enumerate(structured.chapters):
-        if ch_idx > 0:
-            doc.add_page_break()
+        has_meaningful_content = bool(
+            chapter.blocks
+            or chapter.learning_objectives
+            or chapter.summary_paragraphs
+            or chapter.review_questions
+            or chapter.mcqs
+        )
+        if not has_meaningful_content:
+            continue
         preview_img = _first_chapter_preview_image(chapter)
         _build_chapter_separator_page(
             doc, chapter.chapter_number, chapter.chapter_title, preview_img, work_dir
