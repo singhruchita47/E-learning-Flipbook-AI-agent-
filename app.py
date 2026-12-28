@@ -108,7 +108,6 @@ _DEFAULTS = {
     "pending_palette": None,
     "pending_qe_block": None,
     "pending_action": None,
-    "export_pdf": True,
     "last_render_s": None,
     "staged_signature": None,
     "uploader_ver": 0,
@@ -1151,7 +1150,7 @@ def _rebuild(theme: Theme | None = None) -> None:
     doc: StructuredDocument = ss.structured
     doc.theme_primary, doc.theme_secondary = theme.primary, theme.secondary
     t0 = time.time()
-    docx_path, pdf_path, engine = rebuild_outputs(doc, ss.stem, theme, export_pdf=ss.export_pdf)
+    docx_path, pdf_path, engine = rebuild_outputs(doc, ss.stem, theme, export_pdf=ss.get("export_pdf", True))
     save_structured(doc, ss.stem)
     ss.docx_path = str(docx_path)
     ss.pdf_path = str(pdf_path) if pdf_path else None
@@ -1458,7 +1457,7 @@ def _render_upload_workspace() -> dict:
                         f"Engine: **{ENGINE_OFFLINE}** — local ML tagger + deterministic layout rules. "
                         "Zero paid API keys or rate limits."
                     )
-                    st.checkbox("Export Flip-Book PDF", key="export_pdf")
+                    st.checkbox("Export Flip-Book PDF", value=True, key="export_pdf")
                 with set_c2:
                     st.markdown("**Cover & title options**")
                     subject = st.text_input("Subject name (cover & header)", placeholder="Auto-detect from manuscript", key="opt_subject")
@@ -1614,7 +1613,7 @@ def _run_generate(sources: list[Path], opts: dict) -> None:
                 cover_image_override=cover_override,
                 model_name=opts["model"],
                 use_ai=opts["use_ai"],
-                export_pdf=ss.export_pdf,
+                export_pdf=ss.get("export_pdf", True),
                 theme=theme,
                 cover_style=opts["cover_style"],
                 progress=_cb,
@@ -1725,7 +1724,7 @@ def _download_buttons(c_docx, c_pdf, where: str, full_labels: bool = False) -> N
         c_pdf.button(
             "↻ " + lab_pdf[2:], key=f"sync_pdf_{where}", type="primary",
             on_click=_queue, args=({"type": "sync_pdf"},),
-            disabled=not ss.export_pdf,
+            disabled=not ss.get("export_pdf", True),
             help="Palette changed — click to render the PDF with the new colours, then click again to download.",
             **_stretch(st.button),
         )

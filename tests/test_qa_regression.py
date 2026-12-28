@@ -521,6 +521,13 @@ class TestQARegressionSuite(unittest.TestCase):
                         RawBlock(block_id=7, type="paragraph", text="Cormen et al., Introduction to Algorithms, MIT Press."),
                     ],
                 ),
+                ChapterRawChunk(
+                    chapter_number=6,
+                    chapter_title="Appendix A",
+                    blocks=[
+                        RawBlock(block_id=8, type="paragraph", text="Big-O complexity cheat sheet for common operations."),
+                    ],
+                ),
             ],
         )
         sdoc = structure_document(raw_doc)

@@ -1552,14 +1552,15 @@ _BACKMATTER_CHAP_TITLE_RE = re.compile(
     r"^(?:(?:chapter|unit|module|section|appendix)\s*[-–—:.]?\s*[A-Za-z0-9]*\s*[-–—:.]?\s*)?"
     r"(?:answer\s*keys?|answers?(?:\s+to\s+(?:mcqs?|exercises?|review\s+questions?|check\s+your\s+progress))?|"
     r"solutions?(?:\s+to\s+(?:mcqs?|exercises?|problems?))?|"
-    r"references?|bibliography|further\s+reading|suggested\s+readings?|works\s+cited)\s*:?$",
+    r"references?|bibliography|further\s+reading|suggested\s+readings?|works\s+cited)\s*:?$|"
+    r"^appendix(?:\s*[-–—:.]?\s*[A-Za-z0-9]{1,4})?(?:\s*[-–—:.]\s*.*)?$",
     re.IGNORECASE,
 )
 
 
 def _merge_backmatter_chunks(chunks: list[ChapterRawChunk]) -> list[ChapterRawChunk]:
-    """Attach trailing standalone Answer Key / Answers / Solutions / References chunks to the previous chapter
-    instead of turning them into a new numbered (and often empty/short) chapter.
+    """Attach trailing standalone Answer Key / Answers / Solutions / References / Appendix chunks
+    to the previous chapter instead of turning them into a new numbered (and often empty/short) chapter.
     """
     if len(chunks) <= 1:
         return list(chunks)
